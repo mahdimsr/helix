@@ -26,9 +26,9 @@ func main() {
 
 	var allResults []indicators.OptimizationResult
 
-	for tp := 0.01; tp <= 5.00; tp += 0.05 {
+	for tp := 0.01; tp <= 10.00; tp += 0.05 {
 		// حلقه برای SL از 0.01 تا 2.00 با فاصله 0.05
-		for sl := 0.01; sl <= 2.00; sl += 0.05 {
+		for sl := 0.01; sl <= 5.00; sl += 0.05 {
 			// اگه SL کمتر از TP باشه، skip کن (منطقی نیست)
 			if sl <= tp {
 				continue
@@ -79,12 +79,12 @@ func main() {
 	// اگه خواستی همه نتایج رو ببینی
 	fmt.Printf("\nTotal configurations tested: %d\n", len(allResults))
 
-	/*newCandles, newerr := candlesRepo.Fetch(context.Background(), symbol, timeframe, "2026-09-01", "2026-09-20")
+	newCandles, newerr := candlesRepo.Fetch(context.Background(), symbol, timeframe, "2026-09-01", "2026-09-20")
 	if newerr != nil {
 		log.Fatalf("Error getching candle: %d", err)
 	}
 
-	details := indicators.BacktestUTBotDetail(newCandles, 7, 25, 0.30, 1.95)
+	details := indicators.BacktestUTBotDetail(newCandles, 8, 50, 0.26, 2.95)
 	fmt.Printf("Trads count: %d\n", len(details.Trades))
 	for _, t := range details.Trades {
 		duration := t.ExitTime.Sub(t.EntryTime)
@@ -95,5 +95,5 @@ func main() {
 			duration,
 			t.EntryPrice, t.ExitPrice,
 			t.ExitReason, t.GainPercent)
-	}*/
+	}
 }
