@@ -17,18 +17,24 @@ type MTClient struct {
 }
 
 type OrderResult struct {
-	SUCCESS    bool    `json:"success"`
-	Retcode    int     `json:"retcode"`
-	Price      float64 `json:"price"`
-	Tp         float64 `json:"tp"`
-	Sl         float64 `json:"sl"`
-	Ticket     int64   `json:"ticket"`
-	Balance    float64 `json:"balance"`
-	Equity     float64 `json:"equity"`
-	EntryPrice float64 `json:"entry"`
-	Comment    string  `json:"comment"`
-	Profit     float64 `json:"profit"`
-	Side       string  `json:"side"`
+	SUCCESS      bool    `json:"success"`
+	Retcode      int     `json:"retcode"`
+	Price        float64 `json:"price"`
+	Tp           float64 `json:"tp"`
+	Sl           float64 `json:"sl"`
+	Ticket       int64   `json:"ticket"`
+	Balance      float64 `json:"balance"`
+	Equity       float64 `json:"equity"`
+	EntryPrice   float64 `json:"entry"`
+	Comment      string  `json:"comment"`
+	Profit       float64 `json:"profit"`
+	Side         string  `json:"side"`
+	FillPrice    float64 `json:"fill_price"`
+	FillTime     int64   `json:"fill_time"`
+	ClosePrice   float64 `json:"close_price"`
+	CloseTime    int64   `json:"close_time"`
+	SpreadPoints float64 `json:"spread_points"`
+	SpreadPrice  float64 `json:"spread_price"`
 }
 
 type HistoryTrade struct {

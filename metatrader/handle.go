@@ -62,6 +62,7 @@ func Handle(conn net.Conn) {
 
 	riskFreeApplied := make(map[int64]bool)
 	twentyPercentApplied := make(map[int64]bool)
+	lastSpread := map[int64]float64{}
 	var lastBalance float64
 
 	ticketRepo, err := database.NewFileRepository("tickets.json")
@@ -221,6 +222,9 @@ func Handle(conn net.Conn) {
 				case 1000:
 
 					// check profit to handle order
+					if order.SpreadPoints > 0 {
+						lastSpread[order.Ticket] = order.SpreadPoints
+					}
 
 					//buffer := 8.0
 					//isBuy := order.Side == "BUY"
@@ -276,6 +280,19 @@ func Handle(conn net.Conn) {
 
 				case 2000:
 					log.Printf("🔒 Position CLOSED. Close Price: %.5f | Info: %s", order.Price, order.Comment)
+
+					spread := order.SpreadPoints
+					if s, ok := lastSpread[order.Ticket]; ok {
+						spread = s
+						delete(lastSpread, order.Ticket)
+					}
+
+					fillTime := fmtTS(order.FillTime)
+					closeTime := fmtTS(order.CloseTime)
+
+					log.Printf("ticket=%d fill=%.5f @%s close=%.5f @%s spread=%.1f pts",
+						order.Ticket, order.FillPrice, fillTime,
+						order.ClosePrice, closeTime, spread)
 
 					comment := order.ParsComment()
 
@@ -946,4 +963,11 @@ func timeframeToSeconds(tf string) int64 {
 	default:
 		return 15 * 60
 	}
+}
+
+func fmtTS(ts int64) string {
+	if ts <= 0 {
+		return "-"
+	}
+	return time.Unix(ts, 0).UTC().Format("2006-01-02 15:04:05")
 }

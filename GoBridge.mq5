@@ -360,6 +360,15 @@ void HandleInquiry(ulong ticket)
     
     double balance = AccountInfoDouble(ACCOUNT_BALANCE);
     double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+    
+    double fill_price = 0;      
+    long   fill_time = 0;      
+    double close_price = 0;     
+    long   close_time = 0;     
+    double spread_points = 0;  
+    double spread_price = 0;
+    long   offsetSec = (long)TimeTradeServer() - (long)TimeGMT();
+                
 
     Print("🔍 Inquiry started for ticket: ", ticket);
     
@@ -372,9 +381,14 @@ void HandleInquiry(ulong ticket)
         tp = PositionGetDouble(POSITION_TP);
         sl = PositionGetDouble(POSITION_SL);
         entry_price = PositionGetDouble(POSITION_PRICE_OPEN);
+        fill_price = entry_price;
+        fill_time  = (long)PositionGetInteger(POSITION_TIME) - offsetSec;
 
 
         string symbol = PositionGetString(POSITION_SYMBOL);
+        spread_points = (double)SymbolInfoInteger(symbol, SYMBOL_SPREAD);
+        spread_price  = SymbolInfoDouble(symbol, SYMBOL_ASK) - SymbolInfoDouble(symbol, SYMBOL_BID);
+        
         string type = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? "BUY" : "SELL";
         double volume = PositionGetDouble(POSITION_VOLUME);
         double profit = PositionGetDouble(POSITION_PROFIT);
@@ -408,10 +422,16 @@ void HandleInquiry(ulong ticket)
                 status_code = 2000; // CLOSED
                 
                 current_price = HistoryDealGetDouble(dealTicket, DEAL_PRICE);
+                close_price = current_price;
+                close_time  = (long)HistoryDealGetInteger(dealTicket, DEAL_TIME) - offsetSec;
+                
                 tp = 0; 
                 sl = 0;
                 
                 string symbol = HistoryDealGetString(dealTicket, DEAL_SYMBOL);
+                spread_points = (double)SymbolInfoInteger(symbol, SYMBOL_SPREAD);
+                spread_price  = SymbolInfoDouble(symbol, SYMBOL_ASK) - SymbolInfoDouble(symbol, SYMBOL_BID);
+                
                 ENUM_DEAL_TYPE dealType = (ENUM_DEAL_TYPE)HistoryDealGetInteger(dealTicket, DEAL_TYPE);
                 ENUM_DEAL_ENTRY dealEntry = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(dealTicket, DEAL_ENTRY);
                 
@@ -438,6 +458,20 @@ void HandleInquiry(ulong ticket)
                 );
                 
                 Print("✅ Found in History Deal #", dealTicket, " | Position ID: ", positionId, " | Comment: ", deal_comment);
+                for(int j = 0; j < totalDeals; j++)
+                {
+                    ulong t = HistoryDealGetTicket(j);
+                    if(t == 0) continue;
+                    if((ulong)HistoryDealGetInteger(t, DEAL_POSITION_ID) == ticket &&
+                       HistoryDealGetInteger(t, DEAL_ENTRY) == DEAL_ENTRY_IN)
+                    {
+                        fill_price  = HistoryDealGetDouble(t, DEAL_PRICE);
+                        fill_time   = (long)HistoryDealGetInteger(t, DEAL_TIME) - offsetSec;
+                        entry_price = fill_price;
+                        break;
+                    }
+                }
+                
                 break; // اولین Deal مربوط به این پوزیشن را پیدا کردیم، حلقه را بشکن
             }
         }
@@ -486,6 +520,14 @@ void HandleInquiry(ulong ticket)
         "\"ticket\":%I64u," +
         "\"balance\":%0.2f," +
         "\"equity\":%0.2f," +
+        
+        "\"fill_price\":%.5f," +
+        "\"fill_time\":%I64d," +
+        "\"close_price\":%.5f," +
+        "\"close_time\":%I64d," +
+        "\"spread_points\":%.1f," +
+        "\"spread_price\":%.5f," +
+        
         "\"comment\":\"%s\"" +
         "}}\n",
         found ? "true" : "false",
@@ -497,6 +539,14 @@ void HandleInquiry(ulong ticket)
         ticket,
         balance,
         equity,
+        
+        fill_price,
+        fill_time,
+        close_price,
+        close_time,
+        spread_points,
+        spread_price,
+        
         comment_info
     );
 
