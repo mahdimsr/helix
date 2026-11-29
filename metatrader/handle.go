@@ -56,6 +56,9 @@ func Handle(conn net.Conn) {
 
 	_ = godotenv.Load()
 
+	tpPnlValue := getEnvFloat("TP_PNL", 20.0)
+	slPnlValue := getEnvFloat("SL_PNL", 2.0)
+
 	symbol := "XAUUSD"
 	timeframe := "PERIOD_M15"
 	candlesCount := 3
@@ -188,7 +191,7 @@ func Handle(conn net.Conn) {
 				fmt.Printf("Fetch %d candles \n", len(candles))
 
 				if gate.IsActive() {
-					evaluateStrategy(symbol, candles, *client, ticketRepo, lastBalance)
+					evaluateStrategy(symbol, candles, *client, ticketRepo, lastBalance, tpPnlValue, slPnlValue)
 				} else {
 					log.Println("⏸️ trading disabled by API, skipping signal")
 				}
@@ -228,24 +231,21 @@ func Handle(conn net.Conn) {
 
 					//buffer := 8.0
 					//isBuy := order.Side == "BUY"
-					progressPercent := calculateTPProgress(order.EntryPrice, order.Tp, order.Price)
+					//progressPercent := calculateTPProgress(order.EntryPrice, order.Tp, order.Price)
 
 					comment := order.ParsComment()
 
 					profitString := comment["PRF"]
 					profitFloat, _ := strconv.ParseFloat(strings.TrimSpace(profitString), 64)
 
-					log.Printf("Progress of Tp: %.2f", progressPercent)
-					log.Printf("Pnl : %.2f", profitFloat)
-
 					// by pnl
 					/*if profitFloat > 7 {
 						closeOrder(*client, order.Ticket)
-					}
-
-					if profitFloat < -5 {
-						closeOrder(*client, order.Ticket)
 					}*/
+
+					if profitFloat < -(slPnlValue * 0.9) {
+						closeOrder(*client, order.Ticket)
+					}
 
 					// by percentage
 					/*if progressPercent >= 20 {
@@ -819,7 +819,7 @@ func CalculatePriceAtPercent(entryPrice, tpPrice, percent float64) float64 {
 	return entryPrice + (tpPrice-entryPrice)*(percent/100.0)
 }
 
-func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo *database.FileRepository, lastBalance float64) {
+func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo *database.FileRepository, lastBalance, tpPnlValue, slPnlValue float64) {
 
 	lastClosedCandle, isClosed := getLastClosedCandle(htf, "M15")
 
@@ -858,8 +858,8 @@ func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo 
 		maxVolumeUSD := lastClosedCandle.Close * float64(lotRatio)
 		maxLots := 0.01 * float64(lotRatio)
 
-		tpPnl := 20.0 * float64(lotRatio)
-		slPnl := 2.0 * float64(lotRatio)
+		tpPnl := tpPnlValue * float64(lotRatio)
+		slPnl := slPnlValue * float64(lotRatio)
 
 		if signal != indicators.NoneSignal {
 			var tpPrice float64
@@ -970,4 +970,16 @@ func fmtTS(ts int64) string {
 		return "-"
 	}
 	return time.Unix(ts, 0).UTC().Format("2006-01-02 15:04:05")
+}
+
+func getEnvFloat(key string, def float64) float64 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		log.Fatalf("%s is invalid (%q): %v", key, raw, err)
+	}
+	return v
 }
