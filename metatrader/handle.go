@@ -308,13 +308,19 @@ func Handle(conn net.Conn) {
 					telegramService := notification.NewTelegramService(telegramApiKey)
 
 					var orderResult string
+					var expectedClosePrice float64
+					var realClosePrice float64
 
 					if profit > 0 {
 						log.Println("🎯 Closed by Take Profit!")
 						orderResult = "TP"
+						expectedClosePrice = order.Tp
+						realClosePrice = order.ClosePrice
 					} else {
 						log.Println("🛑 Closed by Stop Loss!")
 						orderResult = "SL"
+						expectedClosePrice = order.Sl
+						realClosePrice = order.ClosePrice
 					}
 
 					text := fmt.Sprintf(
@@ -324,8 +330,10 @@ func Handle(conn net.Conn) {
 							"🎯 Target: %s\n"+
 							"💵 Gain(dollar): %.3f\n"+
 							"💳 Balance: %0.2f"+
-							"⏲️ Time: %s\n",
-						symbol, appName, orderResult, profit, balance, time.Now().Format("2006-01-02 15:04"))
+							"⏲️ Time: %s\n"+
+							"💴 RealClosePrice: %.5f\n"+
+							"💶 ExpectedClosePrice: %.5f\n",
+						symbol, appName, orderResult, profit, balance, closeTime, realClosePrice, expectedClosePrice)
 
 					telegramService.SendMessage(telegramChatId, text, "HTML")
 
