@@ -186,8 +186,9 @@ func Handle(conn net.Conn) {
 
 				fmt.Printf("Fetch %d candles \n", len(candles))
 
+				orderBalance := max(lastBalance, 700)
 				if gate.IsActive() {
-					evaluateStrategy(symbol, candles, *client, ticketRepo, lastBalance)
+					evaluateStrategy(symbol, candles, *client, ticketRepo, orderBalance)
 				} else {
 					log.Println("⏸️ trading disabled by API, skipping signal")
 				}
