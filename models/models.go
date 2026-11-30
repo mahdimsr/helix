@@ -12,7 +12,7 @@ type Candle struct {
 	High         float64   `json:"high" bson:"high"`
 	Close        float64   `json:"close" bson:"close"`
 	Low          float64   `json:"low" bson:"low"`
-	Volume       int64     `json:"volume" bson:"volume"`
+	Volume       float64   `json:"volume" bson:"volume"`
 	Time         int64     `json:"time" bson:"time"`
 	ReadableTime time.Time `json:"readableTime" bson:"readableTime"`
 	Symbol       string    `json:"symbol" bson:"symbol"`
