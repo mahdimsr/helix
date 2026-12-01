@@ -51,7 +51,7 @@ func Handle(conn net.Conn) {
 	scheduleTicker3h := time.NewTicker(3 * time.Hour)
 	defer scheduleTicker3h.Stop()
 
-	scheduleTicker24h := time.NewTicker(24 * time.Hour)
+	scheduleTicker24h := time.NewTicker(1 * time.Minute)
 	defer scheduleTicker24h.Stop()
 
 	_ = godotenv.Load()
@@ -186,7 +186,7 @@ func Handle(conn net.Conn) {
 
 				fmt.Printf("Fetch %d candles \n", len(candles))
 
-				if gate.IsActive() {
+				if false {
 					evaluateStrategy(symbol, candles, *client, ticketRepo, lastBalance)
 				} else {
 					log.Println("⏸️ trading disabled by API, skipping signal")
@@ -457,6 +457,8 @@ func Handle(conn net.Conn) {
 
 				// تبدیل به فرمت مورد نیاز اکسل
 				livetrades := make([]walking.WalkForwardTrade, 0, len(trades))
+				rabbitTrades := make([]notification.HistoryTrade, 0, len(trades))
+
 				oneHoursBefore := time.Now().Add(-3 * time.Hour).Unix()
 				for _, t := range trades {
 
@@ -473,6 +475,19 @@ func Handle(conn net.Conn) {
 						TP:         t.TP,
 						SL:         t.SL,
 						PnL:        t.Profit,
+					})
+
+					rabbitTrades = append(rabbitTrades, notification.HistoryTrade{
+						OpenTime:   t.OpenTime,
+						CloseTime:  t.CloseTime,
+						Type:       t.Type,
+						OpenPrice:  t.OpenPrice,
+						ClosePrice: t.ClosePrice,
+						TP:         t.TP,
+						SL:         t.SL,
+						Profit:     t.Profit,
+						Balance:    t.Balance,
+						Volume:     t.Volume,
 					})
 				}
 
@@ -516,6 +531,21 @@ func Handle(conn net.Conn) {
 						len(livetrades),
 						oneHourBeforeString,
 						nowString)
+
+					rabbit, err := notification.NewRabbit(notification.RabbitConfig{
+						URL:   os.Getenv("RABBIT_URL"),
+						Queue: os.Getenv("RABBIT_QUEUE"),
+					})
+
+					if err != nil {
+						log.Fatalf("Failed to connect to RabbitMQ: %s", err)
+					}
+
+					err = rabbit.SendHistoryTrades(rabbitTrades)
+					if err != nil {
+						log.Fatalf("Failed to send test data: %s", err)
+					}
+					defer rabbit.Close()
 
 					// استفاده از تابع SendExcelToTelegram که قبلاً طراحی کردیم
 					err = table.SendExcelToTelegram(telegramApiKey, telegramChatId, excelData, caption)
