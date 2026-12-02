@@ -504,6 +504,7 @@ func Handle(conn net.Conn) {
 					})
 
 					rabbitTrades = append(rabbitTrades, notification.HistoryTrade{
+						Ticket:     t.Ticket,
 						OpenTime:   t.OpenTime,
 						CloseTime:  t.CloseTime,
 						Type:       t.Type,
