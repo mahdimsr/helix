@@ -132,7 +132,28 @@ func (r *FileRepository) loadFromFile() error {
 		return nil
 	}
 
-	return json.Unmarshal(data, &r.orders)
+	// سعی کن به‌عنوان map بخوانی (فرمت جدید)
+	err = json.Unmarshal(data, &r.orders)
+	if err == nil {
+		return nil
+	}
+
+	// اگر شکست خورد، احتمالاً فرمت قدیمی است (array)
+	var oldTickets []int64
+	err = json.Unmarshal(data, &oldTickets)
+	if err != nil {
+		return err
+	}
+
+	// تبدیل فرمت قدیمی به جدید
+	log.Printf("🔄 Migrating %d tickets from old format to new format", len(oldTickets))
+	r.orders = make(map[int64]OrderInfo)
+	for _, ticket := range oldTickets {
+		r.orders[ticket] = OrderInfo{Ticket: ticket}
+	}
+
+	// ذخیره به فرمت جدید
+	return r.saveToFile()
 }
 
 func (r *FileRepository) saveToFile() error {

@@ -204,10 +204,14 @@ func Handle(conn net.Conn) {
 			if result.Type == "ORDER" {
 				orderResult := result.fetchDataAsOrder()
 
+				log.Printf("🔍 Searching for match: Side=%s, PendingCount=%d", orderResult.Side, len(pendingOrders))
+
 				var matchedInfo *database.OrderInfo
 				var matchedKey string
 
 				for k, pInfo := range pendingOrders {
+					log.Printf("  - Pending: key=%s side=%s placed=%s", k, pInfo.Side, pInfo.PlacedAt.Format("15:04:05"))
+
 					if pInfo.Side == orderResult.Side {
 						if matchedInfo == nil || pInfo.PlacedAt.After(matchedInfo.PlacedAt) {
 							matchedInfo = &pInfo
@@ -217,16 +221,19 @@ func Handle(conn net.Conn) {
 				}
 
 				if matchedInfo != nil {
+					log.Printf("✅ Matched! Ticket=%d Side=%s RequestedPrice=%.5f",
+						orderResult.Ticket, matchedInfo.Side, matchedInfo.RequestedPrice)
+
 					matchedInfo.Ticket = orderResult.Ticket
 					err = ticketRepo.SaveOrder(*matchedInfo)
 					if err != nil {
-						fmt.Println("Save Order error: ", err)
+						log.Printf("❌ Save Order error for ticket %d: %v", matchedInfo.Ticket, err)
+					} else {
+						log.Printf("💾 Successfully saved order %d to file", matchedInfo.Ticket)
 					}
 					delete(pendingOrders, matchedKey)
-					log.Printf("✅ Matched ticket %d with pending %s order at %.5f",
-						orderResult.Ticket, matchedInfo.Side, matchedInfo.RequestedPrice)
 				} else {
-					log.Println("⚠️ No matching pending order found for ticket", orderResult.Ticket)
+					log.Printf("⚠️ No match found for Side=%s", orderResult.Side)
 				}
 			}
 
