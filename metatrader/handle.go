@@ -65,6 +65,8 @@ func Handle(conn net.Conn) {
 
 	riskFreeApplied := make(map[int64]bool)
 	twentyPercentApplied := make(map[int64]bool)
+	pendingOrders := make(map[string]database.OrderInfo)
+
 	lastSpread := map[int64]float64{}
 	var lastBalance float64
 
@@ -192,7 +194,7 @@ func Handle(conn net.Conn) {
 
 				orderBalance := max(lastBalance, 700)
 				if gate.IsActive() {
-					evaluateStrategy(symbol, candles, *client, ticketRepo, orderBalance, tpPnlValue, slPnlValue)
+					evaluateStrategy(symbol, candles, *client, ticketRepo, orderBalance, tpPnlValue, slPnlValue, pendingOrders)
 				} else {
 					log.Println("⏸️ trading disabled by API, skipping signal")
 				}
@@ -202,9 +204,29 @@ func Handle(conn net.Conn) {
 			if result.Type == "ORDER" {
 				orderResult := result.fetchDataAsOrder()
 
-				err = ticketRepo.SaveTicket(orderResult.Ticket)
-				if err != nil {
-					fmt.Println("Save Ticket error: ", err)
+				var matchedInfo *database.OrderInfo
+				var matchedKey string
+
+				for k, pInfo := range pendingOrders {
+					if pInfo.Side == orderResult.Side {
+						if matchedInfo == nil || pInfo.PlacedAt.After(matchedInfo.PlacedAt) {
+							matchedInfo = &pInfo
+							matchedKey = k
+						}
+					}
+				}
+
+				if matchedInfo != nil {
+					matchedInfo.Ticket = orderResult.Ticket
+					err = ticketRepo.SaveOrder(*matchedInfo)
+					if err != nil {
+						fmt.Println("Save Order error: ", err)
+					}
+					delete(pendingOrders, matchedKey)
+					log.Printf("✅ Matched ticket %d with pending %s order at %.5f",
+						orderResult.Ticket, matchedInfo.Side, matchedInfo.RequestedPrice)
+				} else {
+					log.Println("⚠️ No matching pending order found for ticket", orderResult.Ticket)
 				}
 			}
 
@@ -308,6 +330,8 @@ func Handle(conn net.Conn) {
 
 					telegramService := notification.NewTelegramService(telegramApiKey)
 
+					localSavedOrder, _ := ticketRepo.GetOrder(order.Ticket)
+
 					var orderResult string
 					var expectedClosePrice float64
 					var realClosePrice float64
@@ -316,12 +340,12 @@ func Handle(conn net.Conn) {
 						log.Println("🎯 Closed by Take Profit!")
 						orderResult = "TP"
 						expectedClosePrice = order.Tp
-						realClosePrice = order.ClosePrice
+						realClosePrice = localSavedOrder.RequestedTP
 					} else {
 						log.Println("🛑 Closed by Stop Loss!")
 						orderResult = "SL"
 						expectedClosePrice = order.Sl
-						realClosePrice = order.ClosePrice
+						realClosePrice = localSavedOrder.RequestedSL
 					}
 
 					text := fmt.Sprintf(
@@ -715,7 +739,7 @@ func Handle(conn net.Conn) {
 	}
 }
 
-func placeOrder(client MTClient, symbol string, signal string, lot, volume, price, tp, sl, tpPnl, slPnl float64) {
+func placeOrder(client MTClient, symbol string, signal string, lot, volume, price, tp, sl, tpPnl, slPnl float64) database.OrderInfo {
 
 	// PLACE_ORDER|symbol|side|lot|tp|sl
 	cmd := fmt.Sprintf("PLACE_ORDER|%s|%s|%.3f|%.3f|%.3f", symbol, signal, lot, tp, sl)
@@ -736,6 +760,19 @@ func placeOrder(client MTClient, symbol string, signal string, lot, volume, pric
 		sideDisplay = "⬇️ SELL"
 	}
 
+	info := database.OrderInfo{
+		Symbol:          symbol,
+		Side:            signal,
+		RequestedPrice:  price,
+		RequestedTP:     tp,
+		RequestedSL:     sl,
+		RequestedLot:    lot,
+		RequestedVolume: volume,
+		TPPnl:           tpPnl,
+		SLPnl:           slPnl,
+		PlacedAt:        time.Now(),
+	}
+
 	telegramService := notification.NewTelegramService(telegramApiKey)
 	text := fmt.Sprintf(""+
 		"📖 <b>Open</b> \n"+
@@ -751,6 +788,8 @@ func placeOrder(client MTClient, symbol string, signal string, lot, volume, pric
 		"⏲️ Time: %s\n",
 		sideDisplay, symbol, appName, "Market", price, tp, sl, int(tpPnl), int(slPnl), volume, time.Now().Format("2006-01-02 15:04"))
 	telegramService.SendMessage(telegramChatId, text, "HTML")
+
+	return info
 }
 
 func requestCandles(client MTClient, symbol string, timeframe string, candlesCount int) {
@@ -859,7 +898,7 @@ func CalculatePriceAtPercent(entryPrice, tpPrice, percent float64) float64 {
 	return entryPrice + (tpPrice-entryPrice)*(percent/100.0)
 }
 
-func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo *database.FileRepository, lastBalance, tpPnlValue, slPnlValue float64) {
+func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo *database.FileRepository, lastBalance, tpPnlValue, slPnlValue float64, pendingOrders map[string]database.OrderInfo) {
 
 	lastClosedCandle, isClosed := getLastClosedCandle(htf, "M15")
 
@@ -912,7 +951,11 @@ func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo 
 				slPrice = CalculateTargetPrice(lastClosedCandle.Close, maxVolumeUSD, slPnl, "XAU", "BUY")
 			}
 
-			placeOrder(client, symbol, signalStr, maxLots, maxVolumeUSD, lastClosedCandle.Close, tpPrice, slPrice, tpPnl, slPnl)
+			pendingOrder := placeOrder(client, symbol, signalStr, maxLots, maxVolumeUSD, lastClosedCandle.Close, tpPrice, slPrice, tpPnl, slPnl)
+
+			key := fmt.Sprintf("%d_%s_%s", pendingOrder.PlacedAt.Unix(), symbol, signalStr)
+			pendingOrders[key] = pendingOrder
+
 		} else {
 			fmt.Println("⏸️ No valid signal detected based on Walk-Forward logic.")
 		}

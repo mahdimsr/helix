@@ -5,117 +5,122 @@ import (
 	"log"
 	"os"
 	"sync"
+	"time"
 )
 
-// FileRepository مدیریت ذخیره‌سازی ticket ها در فایل JSON
 type FileRepository struct {
 	filePath string
-	tickets  []int64
+	orders   map[int64]OrderInfo
 	mu       sync.RWMutex
 }
 
-// NewFileRepository ایجاد یا بارگذاری فایل ticket ها
+type OrderInfo struct {
+	Ticket          int64     `json:"ticket"`
+	Symbol          string    `json:"symbol"`
+	Side            string    `json:"side"`
+	RequestedPrice  float64   `json:"requested_price"`
+	RequestedTP     float64   `json:"requested_tp"`
+	RequestedSL     float64   `json:"requested_sl"`
+	RequestedLot    float64   `json:"requested_lot"`
+	RequestedVolume float64   `json:"requested_volume"`
+	TPPnl           float64   `json:"tp_pnl"`
+	SLPnl           float64   `json:"sl_pnl"`
+	PlacedAt        time.Time `json:"placed_at"`
+}
+
 func NewFileRepository(filePath string) (*FileRepository, error) {
 	repo := &FileRepository{
 		filePath: filePath,
-		tickets:  make([]int64, 0),
+		orders:   make(map[int64]OrderInfo),
 	}
 
-	// اگر فایل وجود دارد، آن را بارگذاری کن
 	if _, err := os.Stat(filePath); err == nil {
 		if err := repo.loadFromFile(); err != nil {
 			return nil, err
 		}
-		log.Printf("✅ Loaded %d tickets from %s", len(repo.tickets), filePath)
+		log.Printf("✅ Loaded %d orders from %s", len(repo.orders), filePath)
 	} else {
-		// اگر فایل وجود ندارد، یک فایل خالی ایجاد کن
 		if err := repo.saveToFile(); err != nil {
 			return nil, err
 		}
-		log.Printf("📁 Created new tickets file: %s", filePath)
+		log.Printf("📁 Created new orders file: %s", filePath)
 	}
 
 	return repo, nil
 }
 
-// SaveTicket ذخیره یک ticket جدید
+// SaveTicket برای سازگاری با کد قدیمی (فقط ticket ذخیره می‌کند)
 func (r *FileRepository) SaveTicket(ticket int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	// بررسی تکراری نبودن
-	for _, t := range r.tickets {
-		if t == ticket {
-			log.Printf("⚠️ Ticket %d already exists, skipping", ticket)
-			return nil
-		}
+	if _, exists := r.orders[ticket]; exists {
+		log.Printf("⚠️ Ticket %d already exists, skipping", ticket)
+		return nil
 	}
 
-	r.tickets = append(r.tickets, ticket)
-	log.Printf("💾 Saved ticket %d (total: %d)", ticket, len(r.tickets))
+	// اگر اطلاعات کامل نداری، یک OrderInfo ناقص بساز
+	r.orders[ticket] = OrderInfo{Ticket: ticket}
+	log.Printf("💾 Saved ticket %d (total: %d)", ticket, len(r.orders))
 
 	return r.saveToFile()
 }
 
-// GetAllTickets دریافت تمام ticket های ذخیره شده
+// SaveOrder ذخیره اطلاعات کامل سفارش
+func (r *FileRepository) SaveOrder(order OrderInfo) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.orders[order.Ticket] = order
+	log.Printf("💾 Saved order %d %s (total: %d)", order.Ticket, order.Side, len(r.orders))
+	return r.saveToFile()
+}
+
+func (r *FileRepository) GetOrder(ticket int64) (OrderInfo, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	order, exists := r.orders[ticket]
+	return order, exists
+}
+
 func (r *FileRepository) GetAllTickets() []int64 {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	// کپی آرایه برای جلوگیری از race condition
-	result := make([]int64, len(r.tickets))
-	copy(result, r.tickets)
-	return result
+	tickets := make([]int64, 0, len(r.orders))
+	for ticket := range r.orders {
+		tickets = append(tickets, ticket)
+	}
+	return tickets
 }
 
-// RemoveTicket حذف یک ticket از لیست
 func (r *FileRepository) RemoveTicket(ticket int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	found := false
-	newTickets := make([]int64, 0, len(r.tickets))
-
-	for _, t := range r.tickets {
-		if t == ticket {
-			found = true
-			continue
-		}
-		newTickets = append(newTickets, t)
-	}
-
-	if !found {
+	if _, exists := r.orders[ticket]; !exists {
 		log.Printf("⚠️ Ticket %d not found for removal", ticket)
 		return nil
 	}
 
-	r.tickets = newTickets
-	log.Printf("🗑️ Removed ticket %d (remaining: %d)", ticket, len(r.tickets))
+	delete(r.orders, ticket)
+	log.Printf("🗑️ Removed ticket %d (remaining: %d)", ticket, len(r.orders))
 
 	return r.saveToFile()
 }
 
-// Exists بررسی وجود یک ticket
 func (r *FileRepository) Exists(ticket int64) bool {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-
-	for _, t := range r.tickets {
-		if t == ticket {
-			return true
-		}
-	}
-	return false
+	_, exists := r.orders[ticket]
+	return exists
 }
 
-// Count تعداد ticket های ذخیره شده
 func (r *FileRepository) Count() int {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return len(r.tickets)
+	return len(r.orders)
 }
 
-// loadFromFile بارگذاری ticket ها از فایل JSON
 func (r *FileRepository) loadFromFile() error {
 	data, err := os.ReadFile(r.filePath)
 	if err != nil {
@@ -123,23 +128,17 @@ func (r *FileRepository) loadFromFile() error {
 	}
 
 	if len(data) == 0 {
-		r.tickets = make([]int64, 0)
+		r.orders = make(map[int64]OrderInfo)
 		return nil
 	}
 
-	if err := json.Unmarshal(data, &r.tickets); err != nil {
-		return err
-	}
-
-	return nil
+	return json.Unmarshal(data, &r.orders)
 }
 
-// saveToFile ذخیره ticket ها در فایل JSON
 func (r *FileRepository) saveToFile() error {
-	data, err := json.MarshalIndent(r.tickets, "", "  ")
+	data, err := json.MarshalIndent(r.orders, "", "  ")
 	if err != nil {
 		return err
 	}
-
 	return os.WriteFile(r.filePath, data, 0644)
 }
