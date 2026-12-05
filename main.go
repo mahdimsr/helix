@@ -14,10 +14,10 @@ func main() {
 	db := database.MongoConnect()
 	candlesRepo := database.NewCandleRepository(&db)
 
-	symbol := "BTCUSDT"
-	timeframe := "15m"
+	symbol := "XAUUSD"
+	timeframe := "5m"
 	startTime := "2026-08-01"
-	endTime := "2026-09-01"
+	endTime := "2026-12-01"
 
 	candles, err := candlesRepo.Fetch(context.Background(), symbol, timeframe, startTime, endTime)
 	if err != nil {
@@ -57,8 +57,50 @@ func main() {
 	sort.Slice(allResults, func(i, j int) bool {
 		scoreI := allResults[i].WinRate*0.6 + allResults[i].TotalGain*0.4
 		scoreJ := allResults[j].WinRate*0.6 + allResults[j].TotalGain*0.4
+
+		//scoreI := allResults[i].TotalGain
+		//scoreJ := allResults[j].TotalGain
 		return scoreI > scoreJ
 	})
+
+	// ⬇️ ایجاد فایل اکسل
+	/*f := excelize.NewFile()
+	defer f.Close()
+
+	// ⬇️ ایجاد sheet و header
+	sheetName := "Optimization Results"
+	f.SetSheetName("Sheet1", sheetName)
+
+	headers := []string{"Rank", "TP%", "SL%", "WinRate%", "Gain%", "Trades", "ATR", "Sensitivity"}
+	f.SetSheetRow(sheetName, "A1", &headers)
+
+	// ⬇️ نوشتن تمام نتایج
+	for i, r := range allResults {
+		rowNum := i + 2 // شروع از ردیف ۲ (ردیف ۱ header است)
+		cellRef := fmt.Sprintf("A%d", rowNum)
+		row := []interface{}{
+			i + 1,
+			fmt.Sprintf("%.2f", r.TPPercent),
+			fmt.Sprintf("%.2f", r.SLPercent),
+			fmt.Sprintf("%.2f", r.WinRate),
+			fmt.Sprintf("%.2f", r.TotalGain),
+			r.TradeCount,
+			r.SigATR,
+			fmt.Sprintf("%.2f", r.SigSens),
+		}
+		f.SetSheetRow(sheetName, cellRef, &row)
+	}
+
+	// ⬇️ تنظیم عرض ستون‌ها
+	f.SetColWidth(sheetName, "A", "H", 15)
+
+	// ⬇️ ذخیره فایل
+	outputFile := fmt.Sprintf("%s.xlsx", startTime)
+	if err := f.SaveAs(outputFile); err != nil {
+		log.Fatalf("Error saving Excel: %v", err)
+	}
+
+	log.Fatalln("Excel Generated")*/
 
 	fmt.Println("\n=== TOP 10 CONFIGURATIONS ===")
 	fmt.Printf("%-5s | %-8s | %-8s | %-10s | %-10s | %-8s | %s | %s\n",
@@ -79,7 +121,7 @@ func main() {
 	// اگه خواستی همه نتایج رو ببینی
 	fmt.Printf("\nTotal configurations tested: %d\n", len(allResults))
 
-	newCandles, newerr := candlesRepo.Fetch(context.Background(), symbol, timeframe, "2026-09-01", "2026-09-20")
+	/*newCandles, newerr := candlesRepo.Fetch(context.Background(), symbol, timeframe, "2026-09-01", "2026-09-20")
 	if newerr != nil {
 		log.Fatalf("Error getching candle: %d", err)
 	}
@@ -95,5 +137,5 @@ func main() {
 			duration,
 			t.EntryPrice, t.ExitPrice,
 			t.ExitReason, t.GainPercent)
-	}
+	}*/
 }
