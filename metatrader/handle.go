@@ -11,6 +11,7 @@ import (
 	"helix/walking"
 	"io"
 	"log"
+	"math"
 	"net"
 	"os"
 	"strconv"
@@ -19,6 +20,8 @@ import (
 
 	"github.com/joho/godotenv"
 )
+
+var slCount int
 
 func Handle(conn net.Conn) {
 
@@ -62,6 +65,7 @@ func Handle(conn net.Conn) {
 	symbol := "XAUUSD"
 	timeframe := "PERIOD_M15"
 	candlesCount := 3
+	slCount = 0
 
 	riskFreeApplied := make(map[int64]bool)
 	twentyPercentApplied := make(map[int64]bool)
@@ -311,6 +315,11 @@ func Handle(conn net.Conn) {
 				case 2000:
 					log.Printf("🔒 Position CLOSED. Close Price: %.5f | Info: %s", order.Price, order.Comment)
 
+					notionalUSD := order.Volume * 10 * order.EntryPrice
+
+					fmt.Printf("MT Order: %v \n", order)
+					fmt.Printf("MT SL: %f | TP: %f | Equity: %.2f | Entry: %.2f | Volume: %.2f | notation: %.2f\n", order.Sl, order.Tp, order.Equity, order.EntryPrice, order.Volume, notionalUSD)
+
 					spread := order.SpreadPoints
 					if s, ok := lastSpread[order.Ticket]; ok {
 						spread = s
@@ -329,6 +338,7 @@ func Handle(conn net.Conn) {
 					profitString := comment["PRF"]
 					profit, _ := strconv.ParseFloat(profitString, 64)
 					balance := order.Balance
+					balanceBeforeTrade := balance - profit
 					lastBalance = balance
 
 					telegramApiKey := os.Getenv("TELEGRAM_API_KEY")
@@ -339,6 +349,8 @@ func Handle(conn net.Conn) {
 
 					localSavedOrder, _ := ticketRepo.GetOrder(order.Ticket)
 
+					fmt.Printf("local order: %+v \n", localSavedOrder)
+
 					var orderResult string
 					var expectedClosePrice float64
 					var realClosePrice float64
@@ -346,32 +358,62 @@ func Handle(conn net.Conn) {
 					if profit > 0 {
 						log.Println("🎯 Closed by Take Profit!")
 						orderResult = "TP"
-						expectedClosePrice = order.Tp
-						realClosePrice = localSavedOrder.RequestedTP
+						realClosePrice = order.Tp
+						expectedClosePrice = localSavedOrder.RequestedTP
+						slCount = 0
 					} else {
 						log.Println("🛑 Closed by Stop Loss!")
 						orderResult = "SL"
-						expectedClosePrice = order.Sl
-						realClosePrice = localSavedOrder.RequestedSL
+						realClosePrice = order.Sl
+						expectedClosePrice = localSavedOrder.RequestedSL
+						slCount = slCount + 1
 					}
+
+					involvedVolume := (notionalUSD / order.Equity) * 100
 
 					text := fmt.Sprintf(
 						"<b>Close</b> \n"+
+							"🆔 Ticket ID: #%d \n"+
 							"🔣 Symbol: %s \n"+
 							"📱 App: %s\n"+
 							"🎯 Target: %s\n"+
 							"💵 Gain(dollar): %.3f\n"+
-							"💳 Balance: %0.2f"+
+							"💳 Balance Before: %0.2f \n"+
+							"💳 Balance After: %0.2f \n"+
 							"⏲️ Time: %s\n"+
 							"💴 RealClosePrice: %.5f\n"+
-							"💶 ExpectedClosePrice: %.5f\n",
-						symbol, appName, orderResult, profit, balance, closeTime, realClosePrice, expectedClosePrice)
+							"💶 ExpectedClosePrice: %.5f\n"+
+							"😡 SL Count: %d\n"+
+							"🔉 Involved Volume: %.2f%%\n",
+						order.Ticket, symbol, appName, orderResult, profit, balanceBeforeTrade, balance, closeTime, realClosePrice, expectedClosePrice, slCount, involvedVolume)
 
 					telegramService.SendMessage(telegramChatId, text, "HTML")
 
+					fmt.Printf("telegram msg: \n %s", text)
+
+					absSlValue := math.Abs(slPnlValue)
+					absProfit := math.Abs(profit)
+
+					if orderResult == "SL" && absProfit > absSlValue {
+
+						mobile := os.Getenv("MOBILE")
+						sms := notification.NewKavenegarService(os.Getenv("SMS_API_KEY"))
+						sms.SendVerificationSMS(
+							mobile,
+							"pulse-bad-sl",
+							map[string]string{
+								"token":   appName,
+								"token2":  fmt.Sprintf("%d", order.Ticket),
+								"token3":  fmt.Sprintf("(%.2f and %.2f)", absProfit, absSlValue),
+								"token10": fmt.Sprintf("%.2f", balance),
+								"token20": closeTime,
+							},
+						)
+					}
+
 					delete(riskFreeApplied, order.Ticket)
 					delete(twentyPercentApplied, order.Ticket)
-					err := ticketRepo.RemoveTicket(order.Ticket)
+					//err := ticketRepo.RemoveTicket(order.Ticket)
 					if err != nil {
 						fmt.Println("Remove Ticket error: ", err)
 					}
@@ -830,15 +872,15 @@ func updateOrder(client MTClient, ticket int64, stopLoss float64, takeProfit flo
 
 func inquiryOpenOrders(client MTClient, repo *database.FileRepository) {
 
-	allTickets := repo.GetAllTickets()
+	allTickets := repo.GetAllOrders()
 
 	if len(allTickets) > 0 {
 
-		for _, ticket := range allTickets {
+		for _, order := range allTickets {
 
-			if ticket > 0 {
+			if order.Ticket > 0 {
 
-				cmd := fmt.Sprintf("INQUIRY|%d\n", ticket)
+				cmd := fmt.Sprintf("INQUIRY|%d\n", order.Ticket)
 
 				fmt.Printf("sending CMD is: %s", cmd)
 

@@ -93,6 +93,17 @@ func (r *FileRepository) GetAllTickets() []int64 {
 	return tickets
 }
 
+func (r *FileRepository) GetAllOrders() []OrderInfo {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	orders := make([]OrderInfo, 0, len(r.orders))
+	for _, orderInfo := range r.orders {
+		orders = append(orders, orderInfo)
+	}
+	return orders
+}
+
 func (r *FileRepository) RemoveTicket(ticket int64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

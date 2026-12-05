@@ -25,6 +25,7 @@ type OrderResult struct {
 	Ticket       int64   `json:"ticket"`
 	Balance      float64 `json:"balance"`
 	Equity       float64 `json:"equity"`
+	Volume       float64 `json:"Volume"`
 	EntryPrice   float64 `json:"entry"`
 	Comment      string  `json:"comment"`
 	Profit       float64 `json:"profit"`

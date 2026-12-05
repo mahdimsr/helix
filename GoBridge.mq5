@@ -368,6 +368,8 @@ void HandleInquiry(ulong ticket)
     double spread_points = 0;  
     double spread_price = 0;
     long   offsetSec = (long)TimeTradeServer() - (long)TimeGMT();
+    double notional_value = 0;
+    double volume = 0;
                 
 
     Print("🔍 Inquiry started for ticket: ", ticket);
@@ -383,6 +385,11 @@ void HandleInquiry(ulong ticket)
         entry_price = PositionGetDouble(POSITION_PRICE_OPEN);
         fill_price = entry_price;
         fill_time  = (long)PositionGetInteger(POSITION_TIME) - offsetSec;
+        
+        volume = PositionGetDouble(POSITION_VOLUME);
+        
+        notional_value = volume * entry_price;
+
 
 
         string symbol = PositionGetString(POSITION_SYMBOL);
@@ -424,9 +431,8 @@ void HandleInquiry(ulong ticket)
                 current_price = HistoryDealGetDouble(dealTicket, DEAL_PRICE);
                 close_price = current_price;
                 close_time  = (long)HistoryDealGetInteger(dealTicket, DEAL_TIME) - offsetSec;
-                
-                tp = 0; 
-                sl = 0;
+                volume = HistoryDealGetDouble(dealTicket, DEAL_VOLUME);
+               
                 
                 string symbol = HistoryDealGetString(dealTicket, DEAL_SYMBOL);
                 spread_points = (double)SymbolInfoInteger(symbol, SYMBOL_SPREAD);
@@ -444,6 +450,8 @@ void HandleInquiry(ulong ticket)
                 double swap = HistoryDealGetDouble(dealTicket, DEAL_SWAP);
                 double commission = HistoryDealGetDouble(dealTicket, DEAL_COMMISSION);
                 string deal_comment = HistoryDealGetString(dealTicket, DEAL_COMMENT);
+                tp = HistoryOrderGetDouble(ticket, ORDER_TP);
+                sl = HistoryOrderGetDouble(ticket, ORDER_SL);
                 
                 // تشخیص جهت معامله (باز شدن یا بسته شدن)
                 string entryInfo = "";
@@ -457,7 +465,7 @@ void HandleInquiry(ulong ticket)
                     entryInfo, symbol, type, volume, profit, swap, commission, CleanJsonString(deal_comment)
                 );
                 
-                Print("✅ Found in History Deal #", dealTicket, " | Position ID: ", positionId, " | Comment: ", deal_comment);
+                Print("✅ Found in History Deal #", dealTicket, " | Position ID: ", positionId, " | Comment: ", deal_comment, "TP/SL: ", tp,sl);
                 for(int j = 0; j < totalDeals; j++)
                 {
                     ulong t = HistoryDealGetTicket(j);
@@ -520,6 +528,7 @@ void HandleInquiry(ulong ticket)
         "\"ticket\":%I64u," +
         "\"balance\":%0.2f," +
         "\"equity\":%0.2f," +
+        "\"volume\":%0.2f," +
         
         "\"fill_price\":%.5f," +
         "\"fill_time\":%I64d," +
@@ -539,6 +548,7 @@ void HandleInquiry(ulong ticket)
         ticket,
         balance,
         equity,
+        volume,
         
         fill_price,
         fill_time,
