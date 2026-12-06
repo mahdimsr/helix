@@ -44,14 +44,12 @@ func CalculateSignal(candles []models.Candle, ATR int, Sensitivity int) indicato
 	}
 }
 
-func CalculateOrderUtils(currentPrice float64, side string) (float64, float64, float64) {
+func CalculateOrderUtils(currentPrice float64, side string, tpPercentage, slPercentage float64) (float64, float64) {
 
-	// amount, tp, sl
-	amount := 0.1
-	tp := calculateTP(currentPrice, side, 0.2)
-	sl := calculateSL(currentPrice, side, 0.2)
+	tp := calculateTP(currentPrice, side, tpPercentage)
+	sl := calculateSL(currentPrice, side, slPercentage)
 
-	return float64(amount), tp, sl
+	return tp, sl
 }
 
 func calculateTP(price float64, side string, percentage float64) float64 {

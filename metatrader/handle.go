@@ -7,6 +7,7 @@ import (
 	"helix/indicators"
 	"helix/models"
 	"helix/notification"
+	"helix/strategy"
 	"helix/table"
 	"helix/walking"
 	"io"
@@ -964,11 +965,11 @@ func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo 
 		}
 	}
 
-	if isClosed && !isOrderOpen && lastClosedCandle.IsMarubozu() &&
-		lastClosedCandle.BodyPercentage() > 0.1 && lastClosedCandle.BodyPercentage() < 0.3 {
+	if isClosed && !isOrderOpen {
 
 		signalStr := "NONE"
 		signal := indicators.NoneSignal
+		signal = strategy.CalculateSignal(htf, 1, 1)
 
 		if lastClosedCandle.IsGreen() {
 			signal = indicators.SellSignal
@@ -978,29 +979,18 @@ func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo 
 			signalStr = "BUY"
 		}
 
-		//amountUsd := 600.0
-		//leverage := 10.0
-		//maxLots, maxVolumeUSD := CalculateMaxVolume(amountUsd, lastClosedCandle.Close, leverage, 100)
+		leverage := 10.0
+		maxLots, maxVolumeUSD := CalculateMaxVolume(lastBalance, lastClosedCandle.Close, leverage, 100)
 
-		lotRatio := int((lastBalance * 10) / lastClosedCandle.Close)
-		maxVolumeUSD := lastClosedCandle.Close * float64(lotRatio)
-		maxLots := 0.01 * float64(lotRatio)
-
-		tpPnl := tpPnlValue * float64(lotRatio)
-		slPnl := slPnlValue * float64(lotRatio)
+		//lotRatio := int((lastBalance * 10) / lastClosedCandle.Close)
+		//maxVolumeUSD := lastClosedCandle.Close * float64(lotRatio)
+		//maxLots := 0.01 * float64(lotRatio)
 
 		if signal != indicators.NoneSignal {
-			var tpPrice float64
-			var slPrice float64
-			if signal == indicators.BuySignal {
-				tpPrice = CalculateTargetPrice(lastClosedCandle.Close, maxVolumeUSD, tpPnl, "XAU", "BUY")
-				slPrice = CalculateTargetPrice(lastClosedCandle.Close, maxVolumeUSD, slPnl, "XAU", "SELL")
-			} else {
-				tpPrice = CalculateTargetPrice(lastClosedCandle.Close, maxVolumeUSD, tpPnl, "XAU", "SELL")
-				slPrice = CalculateTargetPrice(lastClosedCandle.Close, maxVolumeUSD, slPnl, "XAU", "BUY")
-			}
 
-			pendingOrder := placeOrder(client, symbol, signalStr, maxLots, maxVolumeUSD, lastClosedCandle.Close, tpPrice, slPrice, tpPnl, slPnl)
+			tpPrice, slPrice := strategy.CalculateOrderUtils(lastClosedCandle.Close, string(signal), tpPnlValue, slPnlValue)
+
+			pendingOrder := placeOrder(client, symbol, signalStr, maxLots, maxVolumeUSD, lastClosedCandle.Close, tpPrice, slPrice, tpPnlValue, slPnlValue)
 
 			key := fmt.Sprintf("%d_%s_%s", pendingOrder.PlacedAt.Unix(), symbol, signalStr)
 			pendingOrders[key] = pendingOrder
