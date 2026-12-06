@@ -124,7 +124,7 @@ void HandleCommands(int socket)
          string json = GetCandlesJSON(symbol, timeframe, count);
          if(json != "")
          {
-            if(SendCandles(json))
+            if(SendCandles(json, timeframeString))
                 Print("✅ Sent ", StringLen(json), " bytes JSON for candles");
             else
                 Print("❌ Failed to send candles");
@@ -172,6 +172,33 @@ void HandleCommands(int socket)
       {
          ulong ticket = StringToInteger(parts[1]);
          ClosePositionByTicket(ticket);
+      } else if(command == "GET_HISTORY" && n >= 2)
+      {
+         int count = (int)StringToInteger(parts[1]);
+         if(count <= 0) count = 20;
+         
+         string historyJson = GetLastClosedDealsJSON(count);
+         if(historyJson != "")
+         {
+            if(count == 10)
+            {
+               string envelope = StringFormat("{\"type\":\"HISTORY_1h\",\"data\":%s}\n", historyJson);
+               SendLargeString(envelope);
+            }
+         
+            
+            if(count == 20)
+            {
+               string envelope = StringFormat("{\"type\":\"HISTORY_3h\",\"data\":%s}\n", historyJson);
+               SendLargeString(envelope);
+            }
+            
+            if(count == 50)
+            {
+               string envelope = StringFormat("{\"type\":\"HISTORY_24h\",\"data\":%s}\n", historyJson);
+               SendLargeString(envelope);
+            }
+         }
       }
       else
       {
@@ -205,14 +232,20 @@ string GetCandlesJSON(string symbol, ENUM_TIMEFRAMES tf, int count)
       Print("CopyRates failed. Error: ", GetLastError());
       return "";
    }
+   
+   datetime serverNow = TimeTradeServer();  // زمان دقیق سرور broker
+   datetime utcNow    = TimeGMT();          // UTC دقیق
+   long     offsetSec = (long)serverNow - (long)utcNow;
 
    string json = "[";
    for(int i = 0; i < copied; i++)
    {
       if(i > 0) json += ",";
+      
+      long utcTime = (long)rates[i].time - offsetSec;
 
       json += StringFormat("{\"time\":%I64d,\"open\":%.5f,\"high\":%.5f,\"low\":%.5f,\"close\":%.5f,\"volume\":%I64d}",
-                           (long)rates[i].time,
+                           utcTime,
                            rates[i].open,
                            rates[i].high,
                            rates[i].low,
@@ -296,17 +329,10 @@ void UpdateOrderTpSl(string symbol, ulong ticket, double tp, double sl)
     req.sl = sl;
     req.tp = tp;
     
-   bool ok = OrderSend(req, res);
-    if (!ok || res.retcode != TRADE_RETCODE_DONE) {
-        Print("[UpdateOrderTpSl] FAILED | ticket=", ticket,
-              " | retcode=", res.retcode,
-              " | comment=", res.comment,
-              " | sl=", sl, " tp=", tp);
-    } else {
-        Print("[UpdateOrderTpSl] OK | ticket=", ticket,
-              " | sl=", sl, " tp=", tp);
-    }
-
+    bool ok = OrderSend(req, res);
+    
+    Print("update order result is: " + ok + "\n");
+    
     string envelope = StringFormat(
       "{\"type\":\"UPDATE_ORDER\",\"data\":{\"success\":%s,\"ticket\":%I64d,\"retcode\":%d,\"price\":%.5f,\"tp\":%.5f,\"sl\":%.5f,\"comment\":\"%s\"}} \n",
       ok ? "true" : "false",
@@ -330,102 +356,134 @@ void HandleInquiry(ulong ticket)
     double entry_price = 0;
     double tp = 0;
     double sl = 0;
-    double profit = 0;
-    double swap = 0;
-    double commission = 0;
-    double volume = 0;
-    string side = "UNKNOWN"; // <--- متغیر جدید برای ذخیره BUY یا SELL
     string comment_info = "Not Found";
-
+    
     double balance = AccountInfoDouble(ACCOUNT_BALANCE);
     double equity = AccountInfoDouble(ACCOUNT_EQUITY);
-    string currency = AccountInfoString(ACCOUNT_CURRENCY);
+    
+    double fill_price = 0;      
+    long   fill_time = 0;      
+    double close_price = 0;     
+    long   close_time = 0;     
+    double spread_points = 0;  
+    double spread_price = 0;
+    long   offsetSec = (long)TimeTradeServer() - (long)TimeGMT();
+    double notional_value = 0;
+    double volume = 0;
+                
 
     Print("🔍 Inquiry started for ticket: ", ticket);
-
+    
     // ۱. بررسی پوزیشن‌های باز
     if(PositionSelectByTicket(ticket))
     {
         found = true;
         status_code = 1000; // 1000 = OPEN
         current_price = PositionGetDouble(POSITION_PRICE_CURRENT);
-        entry_price = PositionGetDouble(POSITION_PRICE_OPEN);
         tp = PositionGetDouble(POSITION_TP);
         sl = PositionGetDouble(POSITION_SL);
+        entry_price = PositionGetDouble(POSITION_PRICE_OPEN);
+        fill_price = entry_price;
+        fill_time  = (long)PositionGetInteger(POSITION_TIME) - offsetSec;
+        
         volume = PositionGetDouble(POSITION_VOLUME);
+        
+        notional_value = volume * entry_price;
 
-        profit = PositionGetDouble(POSITION_PROFIT);
-        swap = PositionGetDouble(POSITION_SWAP);
-        commission = PositionGetDouble(POSITION_COMMISSION);
+
 
         string symbol = PositionGetString(POSITION_SYMBOL);
-
-        // <--- تعیین side برای پوزیشن باز
-        side = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? "BUY" : "SELL";
-
-        comment_info = StringFormat("STATUS:OPEN | SYM:%s | SIDE:%s | VOL:%.2f | PRF:%.2f",
-                                    symbol, side, volume, profit);
-
-        Print("✅ Found as OPEN Position | Side: ", side, " | Profit: ", profit);
+        spread_points = (double)SymbolInfoInteger(symbol, SYMBOL_SPREAD);
+        spread_price  = SymbolInfoDouble(symbol, SYMBOL_ASK) - SymbolInfoDouble(symbol, SYMBOL_BID);
+        
+        string type = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? "BUY" : "SELL";
+        double volume = PositionGetDouble(POSITION_VOLUME);
+        double profit = PositionGetDouble(POSITION_PROFIT);
+        
+        comment_info = StringFormat("STATUS:OPEN | SYM:%s | TYPE:%s | VOL:%.2f | PRF:%.2f", 
+                                    symbol, type, volume, profit);
+                                    
+        Print("✅ Found as OPEN Position");
     }
     else
     {
         // ۲. بررسی تاریخچه (۹۰ روز اخیر)
         HistorySelect(TimeCurrent() - 90*24*60*60, TimeCurrent());
-
+        
         bool foundInHistory = false;
-
-        // الف) جستجو در Deals بر اساس POSITION_ID
+        
+        // الف) جستجو در Deals بر اساس POSITION_ID (برای پوزیشن‌های بسته شده)
         int totalDeals = HistoryDealsTotal();
         for(int i = totalDeals - 1; i >= 0; i--)
         {
             ulong dealTicket = HistoryDealGetTicket(i);
             if(dealTicket == 0) continue;
-
+            
+            // چک می‌کنیم آیا این Deal متعلق به Position مورد نظر ما است
             ulong positionId = (ulong)HistoryDealGetInteger(dealTicket, DEAL_POSITION_ID);
-
+            
             if(positionId == ticket)
             {
+                found = true;
+                foundInHistory = true;
+                status_code = 2000; // CLOSED
+                
+                current_price = HistoryDealGetDouble(dealTicket, DEAL_PRICE);
+                close_price = current_price;
+                close_time  = (long)HistoryDealGetInteger(dealTicket, DEAL_TIME) - offsetSec;
+                volume = HistoryDealGetDouble(dealTicket, DEAL_VOLUME);
+               
+                
+                string symbol = HistoryDealGetString(dealTicket, DEAL_SYMBOL);
+                spread_points = (double)SymbolInfoInteger(symbol, SYMBOL_SPREAD);
+                spread_price  = SymbolInfoDouble(symbol, SYMBOL_ASK) - SymbolInfoDouble(symbol, SYMBOL_BID);
+                
+                ENUM_DEAL_TYPE dealType = (ENUM_DEAL_TYPE)HistoryDealGetInteger(dealTicket, DEAL_TYPE);
                 ENUM_DEAL_ENTRY dealEntry = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(dealTicket, DEAL_ENTRY);
+                
+                string type = "UNKNOWN";
+                if(dealType == DEAL_TYPE_BUY) type = "BUY";
+                else if(dealType == DEAL_TYPE_SELL) type = "SELL";
+                
+                double volume = HistoryDealGetDouble(dealTicket, DEAL_VOLUME);
+                double profit = HistoryDealGetDouble(dealTicket, DEAL_PROFIT);
+                double swap = HistoryDealGetDouble(dealTicket, DEAL_SWAP);
+                double commission = HistoryDealGetDouble(dealTicket, DEAL_COMMISSION);
+                string deal_comment = HistoryDealGetString(dealTicket, DEAL_COMMENT);
+                tp = HistoryOrderGetDouble(ticket, ORDER_TP);
+                sl = HistoryOrderGetDouble(ticket, ORDER_SL);
+                
+                // تشخیص جهت معامله (باز شدن یا بسته شدن)
+                string entryInfo = "";
+                if(dealEntry == DEAL_ENTRY_IN) entryInfo = "[OPEN]";
+                else if(dealEntry == DEAL_ENTRY_OUT) entryInfo = "[CLOSE]";
+                else if(dealEntry == DEAL_ENTRY_INOUT) entryInfo = "[REVERSE]";
+                else if(dealEntry == DEAL_ENTRY_OUT_BY) entryInfo = "[CLOSE_BY]";
 
-                // ما به دنبال دیل بسته شدن (OUT) هستیم که سود نهایی در آن ثبت می‌شود
-                if(dealEntry == DEAL_ENTRY_OUT || dealEntry == DEAL_ENTRY_OUT_BY || dealEntry == DEAL_ENTRY_INOUT)
+                comment_info = StringFormat(
+                    "STATUS:CLOSED %s | SYM:%s | TYPE:%s | VOL:%.2f | PRF:%.2f | SWP:%.2f | COM:%.2f | REASON:%s", 
+                    entryInfo, symbol, type, volume, profit, swap, commission, CleanJsonString(deal_comment)
+                );
+                
+                Print("✅ Found in History Deal #", dealTicket, " | Position ID: ", positionId, " | Comment: ", deal_comment, "TP/SL: ", tp,sl);
+                for(int j = 0; j < totalDeals; j++)
                 {
-                    found = true;
-                    foundInHistory = true;
-                    status_code = 2000; // CLOSED
-
-                    current_price = HistoryDealGetDouble(dealTicket, DEAL_PRICE);
-                    entry_price = 0;
-                    tp = 0;
-                    sl = 0;
-
-                    profit = HistoryDealGetDouble(dealTicket, DEAL_PROFIT);
-                    swap = HistoryDealGetDouble(dealTicket, DEAL_SWAP);
-                    commission = HistoryDealGetDouble(dealTicket, DEAL_COMMISSION);
-                    volume = HistoryDealGetDouble(dealTicket, DEAL_VOLUME);
-
-                    string symbol = HistoryDealGetString(dealTicket, DEAL_SYMBOL);
-                    ENUM_DEAL_TYPE dealType = (ENUM_DEAL_TYPE)HistoryDealGetInteger(dealTicket, DEAL_TYPE);
-                    string deal_comment = HistoryDealGetString(dealTicket, DEAL_COMMENT);
-
-                    // <--- تعیین side برای دیل تاریخچه
-                    if(dealType == DEAL_TYPE_BUY) side = "BUY";
-                    else if(dealType == DEAL_TYPE_SELL) side = "SELL";
-
-                    string entryInfo = (dealEntry == DEAL_ENTRY_OUT) ? "[CLOSE]" : "[CLOSE_BY/REVERSE]";
-
-                    comment_info = StringFormat(
-                        "STATUS:CLOSED %s | SYM:%s | SIDE:%s | VOL:%.2f | PRF:%.2f | SWP:%.2f | COM:%.2f",
-                        entryInfo, symbol, side, volume, profit, swap, commission
-                    );
-
-                    Print("✅ Found in History Deal #", dealTicket, " | Side: ", side, " | Final Profit: ", profit);
-                    break;
+                    ulong t = HistoryDealGetTicket(j);
+                    if(t == 0) continue;
+                    if((ulong)HistoryDealGetInteger(t, DEAL_POSITION_ID) == ticket &&
+                       HistoryDealGetInteger(t, DEAL_ENTRY) == DEAL_ENTRY_IN)
+                    {
+                        fill_price  = HistoryDealGetDouble(t, DEAL_PRICE);
+                        fill_time   = (long)HistoryDealGetInteger(t, DEAL_TIME) - offsetSec;
+                        entry_price = fill_price;
+                        break;
+                    }
                 }
+                
+                break; // اولین Deal مربوط به این پوزیشن را پیدا کردیم، حلقه را بشکن
             }
         }
-
+        
         // ب) اگر در Deals پیدا نشد، شاید یک Pending Order بوده که کنسل یا اجرا شده
         if(!foundInHistory)
         {
@@ -434,73 +492,76 @@ void HandleInquiry(ulong ticket)
             {
                 found = true;
                 status_code = 2000;
-
+                
                 current_price = HistoryOrderGetDouble(ticket, ORDER_PRICE_CURRENT);
                 tp = HistoryOrderGetDouble(ticket, ORDER_TP);
                 sl = HistoryOrderGetDouble(ticket, ORDER_SL);
-                volume = HistoryOrderGetDouble(ticket, ORDER_VOLUME_INITIAL);
-
+                
                 string symbol = HistoryOrderGetString(ticket, ORDER_SYMBOL);
+                double volume = HistoryOrderGetDouble(ticket, ORDER_VOLUME_INITIAL);
                 string order_comment = HistoryOrderGetString(ticket, ORDER_COMMENT);
+                
                 ENUM_ORDER_STATE state = (ENUM_ORDER_STATE)HistoryOrderGetInteger(ticket, ORDER_STATE);
                 string statusStr = EnumToString(state);
-
-                // <--- تعیین side برای اوردر تاریخچه
-                ENUM_ORDER_TYPE orderType = (ENUM_ORDER_TYPE)HistoryOrderGetInteger(ticket, ORDER_TYPE);
-                if(orderType == ORDER_TYPE_BUY || orderType == ORDER_TYPE_BUY_LIMIT || orderType == ORDER_TYPE_BUY_STOP) side = "BUY";
-                else if(orderType == ORDER_TYPE_SELL || orderType == ORDER_TYPE_SELL_LIMIT || orderType == ORDER_TYPE_SELL_STOP) side = "SELL";
-
-                profit = 0; swap = 0; commission = 0;
-
-                comment_info = StringFormat("STATUS:%s | SYM:%s | SIDE:%s | VOL:%.2f | REASON:%s",
-                                            statusStr, symbol, side, volume, CleanJsonString(order_comment));
-
-                Print("✅ Found in History Order #", ticket, " | Side: ", side, " | State: ", statusStr);
+                
+                comment_info = StringFormat(
+                    "STATUS:%s | SYM:%s | VOL:%.2f | REASON:%s", 
+                    statusStr, symbol, volume, CleanJsonString(order_comment)
+                );
+                
+                Print("✅ Found in History Order #", ticket, " | State: ", statusStr);
             }
         }
+        
+        Print("🔍 Search complete. Found in history: ", foundInHistory, " | Final found status: ", found);
     }
 
-    // ساخت JSON نهایی با اضافه شدن فیلد "side"
+    // ساخت JSON نهایی
     string json = StringFormat(
         "{\"type\":\"INQUIRY\",\"data\":{" +
         "\"success\":%s," +
         "\"retcode\":%d," +
-        "\"side\":\"%s\"," +          // <--- فیلد side اضافه شد
         "\"price\":%.5f," +
         "\"entry\":%.5f," +
         "\"tp\":%.5f," +
         "\"sl\":%.5f," +
-        "\"volume\":%.2f," +
-        "\"profit\":%.2f," +
-        "\"swap\":%.2f," +
-        "\"commission\":%.2f," +
-        "\"currency\":\"%s\"," +
         "\"ticket\":%I64u," +
-        "\"balance\":%.2f," +
-        "\"equity\":%.2f," +
+        "\"balance\":%0.2f," +
+        "\"equity\":%0.2f," +
+        "\"volume\":%0.2f," +
+        
+        "\"fill_price\":%.5f," +
+        "\"fill_time\":%I64d," +
+        "\"close_price\":%.5f," +
+        "\"close_time\":%I64d," +
+        "\"spread_points\":%.1f," +
+        "\"spread_price\":%.5f," +
+        
         "\"comment\":\"%s\"" +
         "}}\n",
         found ? "true" : "false",
         status_code,
-        side,                         // <--- مقدار side به StringFormat پاس داده شد
         current_price,
         entry_price,
         tp,
         sl,
-        volume,
-        profit,
-        swap,
-        commission,
-        currency,
         ticket,
         balance,
         equity,
-        CleanJsonString(comment_info)
+        volume,
+        
+        fill_price,
+        fill_time,
+        close_price,
+        close_time,
+        spread_points,
+        spread_price,
+        
+        comment_info
     );
 
     SendLargeString(json);
 }
-
 
 void ClosePositionByTicket(ulong ticket)
 {
@@ -584,12 +645,14 @@ void SendResult(int socket, bool ok, uint retcode, ulong ticket, string comment)
       Reconnect();
 }
 
-bool SendCandles(string candlesJsonString)
+bool SendCandles(string candlesJsonString, string timeframeStr)
 {
     string envelope = StringFormat(
-        "{\"type\":\"CANDLES\",\"data\":%s}", 
+        "{\"type\":\"CANDLES\",\"timeframe\":\"%s\",\"data\":%s}", 
+        timeframeStr,
         candlesJsonString
     );
+   
    
    return SendLargeString(envelope + "\n");
 }
@@ -624,4 +687,136 @@ ENUM_ORDER_TYPE_FILLING GetFillingMode(string sym)
     if((filling & SYMBOL_FILLING_IOC) == SYMBOL_FILLING_IOC)
         return ORDER_FILLING_IOC;
     return ORDER_FILLING_RETURN;
+}
+
+double BalanceAfterDeal(int index, int totalDeals)
+{
+   double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+
+   for(int k = totalDeals - 1; k > index; k--)
+   {
+      ulong t = HistoryDealGetTicket(k);
+      if(t == 0) continue;
+
+      balance -= HistoryDealGetDouble(t, DEAL_PROFIT)
+               + HistoryDealGetDouble(t, DEAL_SWAP)
+               + HistoryDealGetDouble(t, DEAL_COMMISSION);
+   }
+   return balance;
+}
+
+string GetLastClosedDealsJSON(int maxCount)
+{
+   // محاسبه offset بروکر (Broker Time - UTC) یک‌بار قبل از حلقه
+   long offsetSec = (long)TimeTradeServer() - (long)TimeGMT();
+
+   // انتخاب تاریخچه ۳۰ روز گذشته
+   HistorySelect(TimeCurrent() - 30*24*60*60, TimeCurrent());
+   int totalDeals = HistoryDealsTotal();
+   
+   string json = "[";
+   int count = 0;
+   
+   // پیمایش از جدیدترین به قدیمی‌ترین
+   for(int i = totalDeals - 1; i >= 0 && count < maxCount; i--)
+   {
+      ulong dealTicket = HistoryDealGetTicket(i);
+      if(dealTicket == 0) continue;
+      
+      // فقط Deal های بسته شدن پوزیشن (OUT) را به عنوان نقطه شروع در نظر می‌گیریم
+      if(HistoryDealGetInteger(dealTicket, DEAL_ENTRY) == DEAL_ENTRY_OUT)
+      {
+         if(count > 0) json += ",";
+         
+         ulong positionId = (ulong)HistoryDealGetInteger(dealTicket, DEAL_POSITION_ID);
+         double profit = HistoryDealGetDouble(dealTicket, DEAL_PROFIT);
+         double swap = HistoryDealGetDouble(dealTicket, DEAL_SWAP);
+         double commission = HistoryDealGetDouble(dealTicket, DEAL_COMMISSION);
+         double closePrice = HistoryDealGetDouble(dealTicket, DEAL_PRICE);
+         double volume = HistoryDealGetDouble(dealTicket, DEAL_VOLUME);
+         string symbol = HistoryDealGetString(dealTicket, DEAL_SYMBOL);
+         datetime closeTime = (datetime)HistoryDealGetInteger(dealTicket, DEAL_TIME);
+         string commentStr = CleanJsonString(HistoryDealGetString(dealTicket, DEAL_COMMENT));
+         
+         // متغیرهای پیش‌فرض
+         double openPrice = 0;
+         double tp = 0;
+         double sl = 0;
+         datetime openTime = closeTime;
+         string typeStr = "UNKNOWN";
+         
+         // ۱. پیدا کردن Deal ورودی (IN) مربوط به همین پوزیشن
+         for(int j = i; j >= 0; j--)
+         {
+            ulong checkTicket = HistoryDealGetTicket(j);
+            if(checkTicket == 0) continue;
+            
+            if(HistoryDealGetInteger(checkTicket, DEAL_POSITION_ID) == positionId && 
+               HistoryDealGetInteger(checkTicket, DEAL_ENTRY) == DEAL_ENTRY_IN)
+            {
+               openPrice = HistoryDealGetDouble(checkTicket, DEAL_PRICE);
+               openTime = (datetime)HistoryDealGetInteger(checkTicket, DEAL_TIME);
+               
+               // خواندن نوع معامله از Deal ورودی
+               ENUM_DEAL_TYPE inDealType = (ENUM_DEAL_TYPE)HistoryDealGetInteger(checkTicket, DEAL_TYPE);
+               typeStr = (inDealType == DEAL_TYPE_BUY) ? "BUY" : "SELL";
+               
+               // ۲. خواندن TP و SL از ORDER اولیه
+               ulong openOrderTicket = (ulong)HistoryDealGetInteger(checkTicket, DEAL_ORDER);
+               if(HistoryOrderSelect(openOrderTicket))
+               {
+                  tp = HistoryOrderGetDouble(openOrderTicket, ORDER_TP);
+                  sl = HistoryOrderGetDouble(openOrderTicket, ORDER_SL);
+               }
+               
+               break;
+            }
+         }
+         
+         // تبدیل زمان‌ها به UTC با کسر offset بروکر
+         long openTimeUtc  = (long)openTime  - offsetSec;
+         long closeTimeUtc = (long)closeTime - offsetSec;
+         double balanceAfter = BalanceAfterDeal(i, totalDeals);
+
+         
+         json += StringFormat(
+            "{" +
+            "\"ticket\":%I64u," +
+            "\"symbol\":\"%s\"," +
+            "\"type\":\"%s\"," +
+            "\"volume\":%.2f," +
+            "\"open_price\":%.5f," +
+            "\"close_price\":%.5f," +
+            "\"tp\":%.5f," +
+            "\"sl\":%.5f," +
+            "\"profit\":%.2f," +
+            "\"swap\":%.2f," +
+            "\"commission\":%.2f," +
+            "\"open_time\":%I64d," +
+            "\"close_time\":%I64d," +
+            "\"balance\":%.2f," +
+            "\"comment\":\"%s\"" +
+            "}",
+            positionId,
+            symbol,
+            typeStr,
+            volume,
+            openPrice,
+            closePrice,
+            tp,
+            sl,
+            profit,
+            swap,
+            commission,
+            openTimeUtc,
+            closeTimeUtc,
+            balanceAfter,
+            commentStr
+         );
+         
+         count++;
+      }
+   }
+   json += "]";
+   return json;
 }

@@ -38,6 +38,9 @@ type Trade struct {
 	ATR           int
 	Sensitivity   float64
 	GainPercent   float64
+	Status        string
+	Tp            float64
+	Sl            float64
 }
 
 type Order struct {
@@ -88,11 +91,7 @@ func (candle *Candle) IsMarubozu() bool {
 		return true
 	}
 
-	if candle.Body() < candle.Shadow() {
-		return false
-	}
-
-	return candle.Body() >= candle.Shadow()*2
+	return candle.Body() > candle.Shadow()
 }
 
 func (candle *Candle) IsGreen() bool {
@@ -126,7 +125,7 @@ func (trade *Trade) ReadableTime(timeUnixMilli int64) string {
 	return openTime.Format("2006-01-02 15:04")
 }
 
-func (backtest BackTest) PrintBacktest() {
+func (backtest *BackTest) PrintBacktest() {
 	fmt.Println("========== Backtest Result ==========")
 	fmt.Printf("Total Trades : %d\n", len(backtest.Trades))
 	fmt.Printf("Wins         : %d\n", backtest.Wins)

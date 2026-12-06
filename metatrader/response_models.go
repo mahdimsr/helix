@@ -6,6 +6,7 @@ import (
 	"helix/models"
 	"log"
 	"net"
+	"sort"
 	"strings"
 	"time"
 )
@@ -16,23 +17,51 @@ type MTClient struct {
 }
 
 type OrderResult struct {
-	SUCCESS    bool    `json:"success"`
-	Retcode    int     `json:"retcode"`
-	Price      float64 `json:"price"`
-	Tp         float64 `json:"tp"`
-	Sl         float64 `json:"sl"`
+	SUCCESS      bool    `json:"success"`
+	Retcode      int     `json:"retcode"`
+	Price        float64 `json:"price"`
+	Tp           float64 `json:"tp"`
+	Sl           float64 `json:"sl"`
+	Ticket       int64   `json:"ticket"`
+	Balance      float64 `json:"balance"`
+	Equity       float64 `json:"equity"`
+	Volume       float64 `json:"Volume"`
+	EntryPrice   float64 `json:"entry"`
+	Comment      string  `json:"comment"`
+	Profit       float64 `json:"profit"`
+	Side         string  `json:"side"`
+	FillPrice    float64 `json:"fill_price"`
+	FillTime     int64   `json:"fill_time"`
+	ClosePrice   float64 `json:"close_price"`
+	CloseTime    int64   `json:"close_time"`
+	SpreadPoints float64 `json:"spread_points"`
+	SpreadPrice  float64 `json:"spread_price"`
+}
+
+type HistoryTrade struct {
 	Ticket     int64   `json:"ticket"`
+	Symbol     string  `json:"symbol"`
+	Type       string  `json:"type"`
+	Volume     float64 `json:"volume"`
+	OpenPrice  float64 `json:"open_price"`
+	ClosePrice float64 `json:"close_price"`
+	TP         float64 `json:"tp"`
+	SL         float64 `json:"sl"`
+	Profit     float64 `json:"profit"`
+	Swap       float64 `json:"swap"`
+	Commission float64 `json:"commission"`
+	OpenTime   int64   `json:"open_time"`
+	CloseTime  int64   `json:"close_time"`
 	Balance    float64 `json:"balance"`
-	Equity     float64 `json:"equity"`
-	EntryPrice float64 `json:"entry"`
 	Comment    string  `json:"comment"`
 	Profit     float64 `json:"profit"`
 	Side       string  `json:"side"`
 }
 
 type SocketResult struct {
-	Type string          `json:"type"`
-	Data json.RawMessage `json:"data"`
+	Type      string          `json:"type"`
+	Timeframe string          `json:"timeframe"`
+	Data      json.RawMessage `json:"data"`
 }
 
 func NewMT5Client(conn net.Conn) *MTClient {
@@ -67,9 +96,25 @@ func (c *MTClient) ReadResponse() (string, error) {
 func (socketResult SocketResult) fetchDataAsCandle() []models.Candle {
 
 	var candles []models.Candle
+
 	if err := json.Unmarshal(socketResult.Data, &candles); err != nil {
 		log.Println("JSON parse error:", err)
+		return nil
 	}
+
+	// ۱. اصلاح و نرمال‌سازی زمان و ساخت ReadableTime
+	for i := range candles {
+		t := candles[i].Time
+
+		candles[i].Time = t
+		// تبدیل Unix Timestamp به time.Time با منطقه زمانی UTC
+		candles[i].ReadableTime = time.Unix(t, 0).UTC()
+	}
+
+	// ۲. مرتب‌سازی قطعی کندل‌ها از قدیم به جدید (Ascending Order)
+	sort.Slice(candles, func(i, j int) bool {
+		return candles[i].Time < candles[j].Time
+	})
 
 	return candles
 }

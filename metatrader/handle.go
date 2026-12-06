@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"helix/database"
 	"helix/indicators"
+	"helix/models"
 	"helix/notification"
-	"helix/strategy"
+	"helix/table"
+	"helix/walking"
 	"io"
 	"log"
 	"math"
@@ -18,6 +20,8 @@ import (
 
 	"github.com/joho/godotenv"
 )
+
+var slCount int
 
 func Handle(conn net.Conn) {
 
@@ -32,19 +36,88 @@ func Handle(conn net.Conn) {
 	ticker := time.NewTicker(15 * time.Minute)
 	defer ticker.Stop()
 
-	tickerSec := time.NewTicker(3 * time.Second)
+	tickerSec := time.NewTicker(3 * time.Minute)
 	defer tickerSec.Stop()
 
+	ticker1h := time.NewTicker(6 * time.Minute)
+	defer ticker1h.Stop()
+
+	ticker3h := time.NewTicker(7 * time.Minute)
+	defer ticker3h.Stop()
+
+	ticker24h := time.NewTicker(8 * time.Minute)
+	defer ticker24h.Stop()
+
+	scheduleTicker1h := time.NewTicker(1 * time.Hour)
+	defer scheduleTicker1h.Stop()
+
+	scheduleTicker3h := time.NewTicker(3 * time.Hour)
+	defer scheduleTicker3h.Stop()
+
+	scheduleTicker24h := time.NewTicker(24 * time.Hour)
+	defer scheduleTicker24h.Stop()
+
 	_ = godotenv.Load()
+
+	tpPnlValue := getEnvFloat("TP_PNL", 20.0)
+	slPnlValue := getEnvFloat("SL_PNL", 2.0)
+
 	symbol := "XAUUSD"
-	timeframe := "PERIOD_M5"
-	Sensitivity := 3
-	ATR := 20
-	candlesCount := 200
+	timeframe := "PERIOD_M15"
+	candlesCount := 3
+	slCount = 0
+
+	riskFreeApplied := make(map[int64]bool)
+	twentyPercentApplied := make(map[int64]bool)
+	pendingOrders := make(map[string]database.OrderInfo)
+
+	lastSpread := map[int64]float64{}
+	var lastBalance float64
 
 	ticketRepo, err := database.NewFileRepository("tickets.json")
 	if err != nil {
 		log.Fatal("Failed to initialize ticket repository:", err)
+	}
+
+	gate := NewTradingGate(os.Getenv("GATE_URL"))
+	gate.Refresh()
+
+	report := NewReportService(os.Getenv("REPORT_URL"))
+
+	pending := make(map[string]pendingReport)
+	defaultChatID := os.Getenv("TELEGRAM_REPORT_ID")
+
+	requestReport := func(period string, count int) {
+		res, err := report.Check(period)
+		if err != nil {
+			log.Println("❌ report check failed:", err)
+			return
+		}
+		if !res.Available {
+			log.Printf("⏸️ report %s not available, skipping", period)
+			return
+		}
+		pending[period] = pendingReport{chatID: strconv.FormatInt(res.ChatID, 10)}
+		requestHistory(*client, count)
+	}
+
+	requestScheduled := func(period string, count int) {
+		if defaultChatID == "" {
+			log.Println("❌ REPORT_DEFAULT_CHAT_ID is empty")
+			return
+		}
+		// اگر درخواست on-demand همین period در جریان است، دست نزن
+		if _, busy := pending[period]; busy {
+			return
+		}
+		pending[period] = pendingReport{chatID: defaultChatID, scheduled: true}
+		requestHistory(*client, count)
+	}
+
+	popChat := func(period string) (pendingReport, bool) {
+		p, ok := pending[period]
+		delete(pending, period)
+		return p, ok
 	}
 
 	requestCandles(*client, symbol, timeframe, candlesCount)
@@ -71,9 +144,24 @@ func Handle(conn net.Conn) {
 				time.Sleep(50 * time.Millisecond)
 				inquiryOpenOrders(*client, ticketRepo)
 			}
+		case <-ticker1h.C:
+			gate.Refresh()
+			requestReport("1h", 10)
+		case <-ticker3h.C:
+			requestReport("3h", 20)
+		case <-ticker24h.C:
+			requestReport("24h", 50)
+		case <-scheduleTicker1h.C:
+			requestScheduled("1h", 10)
+		case <-scheduleTicker3h.C:
+			requestScheduled("3h", 20)
+		case <-scheduleTicker24h.C:
+			requestScheduled("24h", 50)
 		case <-ticker.C:
 
 			fmt.Println("Requesting Candle")
+			time.Sleep(500 * time.Millisecond)
+
 			requestCandles(*client, symbol, timeframe, candlesCount)
 
 			time.Sleep(50 * time.Millisecond)
@@ -108,31 +196,48 @@ func Handle(conn net.Conn) {
 
 				fmt.Printf("Fetch %d candles \n", len(candles))
 
-				lastCandle := candles[0]
-
-				for i, j := 0, len(candles)-1; i < j; i, j = i+1, j-1 {
-					candles[i], candles[j] = candles[j], candles[i]
-				}
-
-				signal := strategy.CalculateSignal(candles, ATR, Sensitivity)
-
-				if signal != indicators.NoneSignal {
-
-					fmt.Printf("signal detected: %s", string(signal))
-
-					amount, tp, sl := strategy.CalculateOrderUtils(lastCandle.Close, string(signal))
-					placeOrder(*client, symbol, string(signal), amount, lastCandle.Close, tp, sl)
+				orderBalance := max(lastBalance, 700)
+				if gate.IsActive() {
+					evaluateStrategy(symbol, candles, *client, ticketRepo, orderBalance, tpPnlValue, slPnlValue, pendingOrders)
 				} else {
-					fmt.Println("signal not detected")
+					log.Println("⏸️ trading disabled by API, skipping signal")
 				}
+
 			}
 
 			if result.Type == "ORDER" {
 				orderResult := result.fetchDataAsOrder()
 
-				err = ticketRepo.SaveTicket(orderResult.Ticket)
-				if err != nil {
-					fmt.Println("Save Ticket error: ", err)
+				log.Printf("🔍 Searching for match: Side=%s, PendingCount=%d", orderResult.Side, len(pendingOrders))
+
+				var matchedInfo *database.OrderInfo
+				var matchedKey string
+
+				for k, pInfo := range pendingOrders {
+					log.Printf("  - Pending: key=%s side=%s placed=%s", k, pInfo.Side, pInfo.PlacedAt.Format("15:04:05"))
+
+					if pInfo.Side == orderResult.Side {
+						if matchedInfo == nil || pInfo.PlacedAt.After(matchedInfo.PlacedAt) {
+							matchedInfo = &pInfo
+							matchedKey = k
+						}
+					}
+				}
+
+				if matchedInfo != nil {
+					log.Printf("✅ Matched! Ticket=%d Side=%s RequestedPrice=%.5f",
+						orderResult.Ticket, matchedInfo.Side, matchedInfo.RequestedPrice)
+
+					matchedInfo.Ticket = orderResult.Ticket
+					err = ticketRepo.SaveOrder(*matchedInfo)
+					if err != nil {
+						log.Printf("❌ Save Order error for ticket %d: %v", matchedInfo.Ticket, err)
+					} else {
+						log.Printf("💾 Successfully saved order %d to file", matchedInfo.Ticket)
+					}
+					delete(pendingOrders, matchedKey)
+				} else {
+					log.Printf("⚠️ No match found for Side=%s", orderResult.Side)
 				}
 			}
 
@@ -152,151 +257,163 @@ func Handle(conn net.Conn) {
 				// تفسیر Retcode به عنوان وضعیت
 				switch order.Retcode {
 				case 1000:
-					// check profit to handle order
-					/*if order.Profit > 0 {
-						closeOrder(*client, order.Ticket)
-						err = updateOrder(*client, order.Ticket, newSl, newTp)
 
-					}*/
+					// check profit to handle order
+					if order.SpreadPoints > 0 {
+						lastSpread[order.Ticket] = order.SpreadPoints
+					}
+
+					//buffer := 8.0
+					//isBuy := order.Side == "BUY"
+					//progressPercent := calculateTPProgress(order.EntryPrice, order.Tp, order.Price)
 
 					comment := order.ParsComment()
-					buffer := 8.0
-					isBuy := comment["TYPE"] == "BUY"
-					progressPercent := calculateTPProgress(order.EntryPrice, order.Tp, order.Price)
 
 					profitString := comment["PRF"]
 					profitFloat, _ := strconv.ParseFloat(strings.TrimSpace(profitString), 64)
 
-					log.Printf("Progress of Tp: %.2f", progressPercent)
-					log.Printf("Pnl : %.2f", profitFloat)
+					// by pnl
+					/*if profitFloat > 7 {
+						closeOrder(*client, order.Ticket)
+					}*/
 
-					if progressPercent >= 20.0 {
+					if profitFloat < -(slPnlValue * 0.9) {
+						closeOrder(*client, order.Ticket)
+					}
 
-						newSl := riskFree(order, buffer)
+					// by percentage
+					/*if progressPercent >= 20 {
+						riskFreeSl := riskFree(order, 0.3)
 
-						needsUpdate := false
-						if isBuy && order.Sl < newSl {
-							// SL هنوز خیلی پایین است، باید بالا بیاید
-							needsUpdate = true
-						} else if !isBuy && order.Sl > newSl {
-							needsUpdate = true // قیمت پایین آمده، SL هم باید پایین‌تر بیاید
-						}
+						_, ok := riskFreeApplied[order.Ticket]
 
-						if needsUpdate {
-							log.Println("Need to update SL in 20 percent")
-							err = updateOrder(*client, order.Ticket, newSl, order.Tp)
+						if !ok {
+							err = updateOrder(*client, order.Ticket, riskFreeSl, order.Tp)
 							if err != nil {
-								log.Printf("❌ Update TP/SL error for ticket %d: %s", order.Ticket, err)
-							} else {
-								log.Printf("✅ Successfully updated TP/SL for ticket %d", order.Ticket)
+								// notify
 							}
-						} else {
-							log.Println("Noooo Need to update SL in 20 percent")
+
+							riskFreeApplied[order.Ticket] = true
 						}
 					}
 
-					if progressPercent >= 50 {
+					if progressPercent >= 45 {
 
 						newSl := CalculatePriceAtPercent(order.EntryPrice, order.Tp, 20)
-
-						needsUpdate := false
-						if isBuy && order.Sl < newSl {
-							needsUpdate = true
-						} else if !isBuy && order.Sl > newSl {
-							needsUpdate = true
-						}
-
-						if needsUpdate {
-
-							log.Println("Need to update SL in 50 percent")
+						_, twentyPercentExists := twentyPercentApplied[order.Ticket]
+						if !twentyPercentExists {
 
 							err = updateOrder(*client, order.Ticket, newSl, order.Tp)
 							if err != nil {
-								log.Printf("❌ Update TP/SL error for ticket %d: %s", order.Ticket, err)
-							} else {
-								log.Printf("✅ Successfully updated TP/SL for ticket %d", order.Ticket)
+								// notify
 							}
-						} else {
-							log.Println("Noooo Need to update SL in 50 percent")
+
+							twentyPercentApplied[order.Ticket] = true
 						}
-					}
-
-					if progressPercent >= 80 {
-
-						newSl := CalculatePriceAtPercent(order.EntryPrice, order.Tp, 50)
-
-						totalDistance := math.Abs(order.Tp - order.EntryPrice)
-						extensionAmount := totalDistance * 0.10
-
-						var newTp float64
-						if isBuy {
-							newTp = order.Tp + extensionAmount
-						} else {
-							newTp = order.Tp - extensionAmount
-						}
-
-						needsUpdate := false
-						if isBuy && newTp > order.Tp {
-							needsUpdate = true
-						} else if !isBuy && newTp < order.Tp {
-							needsUpdate = true
-						}
-
-						if needsUpdate {
-							err = updateOrder(*client, order.Ticket, newSl, newTp)
-							if err == nil {
-								order.Tp = newTp
-								log.Printf("🎯 TP Extended to: %.5f", newTp)
-							}
-						}
-					}
+					}*/
 
 				case 2000:
 					log.Printf("🔒 Position CLOSED. Close Price: %.5f | Info: %s", order.Price, order.Comment)
+
+					notionalUSD := order.Volume * 10 * order.EntryPrice
+
+					fmt.Printf("MT Order: %v \n", order)
+					fmt.Printf("MT SL: %f | TP: %f | Equity: %.2f | Entry: %.2f | Volume: %.2f | notation: %.2f\n", order.Sl, order.Tp, order.Equity, order.EntryPrice, order.Volume, notionalUSD)
+
+					spread := order.SpreadPoints
+					if s, ok := lastSpread[order.Ticket]; ok {
+						spread = s
+						delete(lastSpread, order.Ticket)
+					}
+
+					fillTime := fmtTS(order.FillTime)
+					closeTime := fmtTS(order.CloseTime)
+
+					log.Printf("ticket=%d fill=%.5f @%s close=%.5f @%s spread=%.1f pts",
+						order.Ticket, order.FillPrice, fillTime,
+						order.ClosePrice, closeTime, spread)
 
 					comment := order.ParsComment()
 
 					profitString := comment["PRF"]
 					profit, _ := strconv.ParseFloat(profitString, 64)
 					balance := order.Balance
+					balanceBeforeTrade := balance - profit
+					lastBalance = balance
 
-					smsApiKey := os.Getenv("KAVENEGAR_API_KEY")
 					telegramApiKey := os.Getenv("TELEGRAM_API_KEY")
-					telegramChatId := os.Getenv("TELEGRAM_CHAT_ID")
-					mobileNumber := os.Getenv("MOBILE")
+					telegramChatId := os.Getenv("TELEGRAM_RESULT_ID")
 					appName := os.Getenv("APP_NAME")
 
-					smsService := notification.NewKavenegarService(smsApiKey)
 					telegramService := notification.NewTelegramService(telegramApiKey)
 
+					localSavedOrder, _ := ticketRepo.GetOrder(order.Ticket)
+
+					fmt.Printf("local order: %+v \n", localSavedOrder)
+
 					var orderResult string
-					var params map[string]string
+					var expectedClosePrice float64
+					var realClosePrice float64
 
 					if profit > 0 {
 						log.Println("🎯 Closed by Take Profit!")
 						orderResult = "TP"
+						realClosePrice = order.Tp
+						expectedClosePrice = localSavedOrder.RequestedTP
+						slCount = 0
 					} else {
 						log.Println("🛑 Closed by Stop Loss!")
 						orderResult = "SL"
+						realClosePrice = order.Sl
+						expectedClosePrice = localSavedOrder.RequestedSL
+						slCount = slCount + 1
 					}
+
+					involvedVolume := (notionalUSD / order.Equity) * 100
 
 					text := fmt.Sprintf(
 						"<b>Close</b> \n"+
+							"🆔 Ticket ID: #%d \n"+
 							"🔣 Symbol: %s \n"+
 							"📱 App: %s\n"+
 							"🎯 Target: %s\n"+
 							"💵 Gain(dollar): %.3f\n"+
-							"💳 Balance: %0.2f"+
-							"⏲️ Time: %s\n",
-						symbol, appName, orderResult, profit, balance, time.Now().Format("2006-01-02 15:04"))
-					params = map[string]string{
-						"token":  appName + "-" + symbol,
-						"token2": fmt.Sprintf("%f-balance-%f", profit, balance),
-					}
-					smsService.SendVerificationSMS(mobileNumber, "quantum-close", params)
+							"💳 Balance Before: %0.2f \n"+
+							"💳 Balance After: %0.2f \n"+
+							"⏲️ Time: %s\n"+
+							"💴 RealClosePrice: %.5f\n"+
+							"💶 ExpectedClosePrice: %.5f\n"+
+							"😡 SL Count: %d\n"+
+							"🔉 Involved Volume: %.2f%%\n",
+						order.Ticket, symbol, appName, orderResult, profit, balanceBeforeTrade, balance, closeTime, realClosePrice, expectedClosePrice, slCount, involvedVolume)
+
 					telegramService.SendMessage(telegramChatId, text, "HTML")
 
-					err := ticketRepo.RemoveTicket(order.Ticket)
+					fmt.Printf("telegram msg: \n %s", text)
+
+					absSlValue := math.Abs(slPnlValue)
+					absProfit := math.Abs(profit)
+
+					if orderResult == "SL" && absProfit > absSlValue {
+
+						mobile := os.Getenv("MOBILE")
+						sms := notification.NewKavenegarService(os.Getenv("SMS_API_KEY"))
+						sms.SendVerificationSMS(
+							mobile,
+							"pulse-bad-sl",
+							map[string]string{
+								"token":   strings.ReplaceAll(appName, " ", "-"),
+								"token2":  fmt.Sprintf("%d", order.Ticket),
+								"token3":  fmt.Sprintf("(%.2f-%.2f)", absProfit, absSlValue),
+								"token10": fmt.Sprintf("%.2f", balance),
+								"token20": closeTime,
+							},
+						)
+					}
+
+					delete(riskFreeApplied, order.Ticket)
+					delete(twentyPercentApplied, order.Ticket)
+					//err := ticketRepo.RemoveTicket(order.Ticket)
 					if err != nil {
 						fmt.Println("Remove Ticket error: ", err)
 					}
@@ -310,11 +427,368 @@ func Handle(conn net.Conn) {
 					}
 				}
 			}
+
+			if result.Type == "HISTORY_1h" {
+				p, ok := popChat("1h")
+				if !ok {
+					log.Println("⚠️ history received but no report request pending, skipping")
+					continue
+				}
+				chatId := p.chatID
+
+				log.Println("📥 Received trade history from MT5")
+
+				var trades []HistoryTrade
+				// فرض بر این است که result.Data به صورت raw json array است
+				// اگر ساختار SocketResult شما متفاوت است، آن را تطبیق دهید
+				dataBytes, _ := json.Marshal(result.Data)
+				if err := json.Unmarshal(dataBytes, &trades); err != nil {
+					log.Println("❌ Failed to parse history JSON:", err)
+					continue
+				}
+
+				if len(trades) == 0 {
+					log.Println("⚠️ No closed trades found in the requested period.")
+					continue
+				}
+
+				// تبدیل به فرمت مورد نیاز اکسل
+				livetrades := make([]walking.WalkForwardTrade, 0, len(trades))
+				oneHoursBefore := time.Now().Add(-1 * time.Hour).Unix()
+				for _, t := range trades {
+
+					if t.OpenTime < oneHoursBefore {
+						continue
+					}
+
+					livetrades = append(livetrades, walking.WalkForwardTrade{
+						EntryTime:  t.OpenTime,
+						ExitTime:   t.CloseTime,
+						Type:       t.Type,
+						EntryPrice: t.OpenPrice,
+						ExitPrice:  t.ClosePrice,
+						TP:         t.TP,
+						SL:         t.SL,
+						PnL:        t.Profit,
+					})
+				}
+
+				if len(livetrades) > 0 {
+					for _, livetrade := range livetrades {
+
+						t := time.Unix(livetrade.EntryTime, 0).UTC()
+						fmt.Println(t.Format("2006-01-02 15:04:05"))
+
+					}
+
+					// ۱. ساخت فایل اکسل (با اس
+					//تفاده از تابع GenerateExcelFile که قبلاً نوشتیم)
+					excelData, err := table.GenerateExcelFileWithBacktest(livetrades, livetrades)
+					if err != nil {
+						log.Println("❌ Error generating Excel:", err)
+						continue
+					}
+
+					// ۲. ارسال به تلگرام
+					telegramApiKey := os.Getenv("TELEGRAM_API_KEY")
+					appName := os.Getenv("APP_NAME")
+					telegramChatId := chatId
+
+					wins := 0
+					for _, livetrade := range livetrades {
+						if livetrade.PnL > 0 {
+							wins = wins + 1
+						}
+					}
+
+					winrate := (wins / len(livetrades)) * 100
+					oneHourBeforeString := time.Now().Add(-1 * time.Hour).Format("2006-01-02 15:04")
+					nowString := time.Now().Format("2006-01-02 15:04")
+
+					caption := fmt.Sprintf("report: %s \n strategy: %s | timeframe: %s \n winrate: %.2f | trades: %d \n start: %s \n end: %s",
+						"1 hour",
+						appName,
+						"15m",
+						float64(winrate),
+						len(livetrades),
+						oneHourBeforeString,
+						nowString)
+
+					// استفاده از تابع SendExcelToTelegram که قبلاً طراحی کردیم
+					err = table.SendExcelToTelegram(telegramApiKey, telegramChatId, excelData, caption)
+					if err != nil {
+						log.Println("❌ Failed to send Excel to Telegram:", err)
+					} else {
+						log.Println("✅ 3-Hour Excel report sent to Telegram successfully!")
+					}
+
+					if !p.scheduled {
+						if _, err := report.Clear("1h"); err != nil {
+							log.Println("❌ report clear failed:", err)
+						}
+					}
+				}
+			}
+
+			if result.Type == "HISTORY_3h" {
+				p, ok := popChat("3h")
+				if !ok {
+					log.Println("⚠️ history received but no report request pending, skipping")
+					continue
+				}
+				chatId := p.chatID
+
+				log.Println("📥 Received trade history from MT5")
+
+				var trades []HistoryTrade
+				// فرض بر این است که result.Data به صورت raw json array است
+				// اگر ساختار SocketResult شما متفاوت است، آن را تطبیق دهید
+				dataBytes, _ := json.Marshal(result.Data)
+				if err := json.Unmarshal(dataBytes, &trades); err != nil {
+					log.Println("❌ Failed to parse history JSON:", err)
+					continue
+				}
+
+				if len(trades) == 0 {
+					log.Println("⚠️ No closed trades found in the requested period.")
+					continue
+				}
+
+				// تبدیل به فرمت مورد نیاز اکسل
+				livetrades := make([]walking.WalkForwardTrade, 0, len(trades))
+				rabbitTrades := make([]notification.HistoryTrade, 0, len(trades))
+
+				oneHoursBefore := time.Now().Add(-3 * time.Hour).Unix()
+				for _, t := range trades {
+
+					if t.OpenTime < oneHoursBefore {
+						continue
+					}
+
+					livetrades = append(livetrades, walking.WalkForwardTrade{
+						EntryTime:  t.OpenTime,
+						ExitTime:   t.CloseTime,
+						Type:       t.Type,
+						EntryPrice: t.OpenPrice,
+						ExitPrice:  t.ClosePrice,
+						TP:         t.TP,
+						SL:         t.SL,
+						PnL:        t.Profit,
+					})
+
+					rabbitTrades = append(rabbitTrades, notification.HistoryTrade{
+						Ticket:     t.Ticket,
+						OpenTime:   t.OpenTime,
+						CloseTime:  t.CloseTime,
+						Type:       t.Type,
+						OpenPrice:  t.OpenPrice,
+						ClosePrice: t.ClosePrice,
+						TP:         t.TP,
+						SL:         t.SL,
+						Profit:     t.Profit,
+						Balance:    t.Balance,
+						Volume:     t.Volume,
+					})
+				}
+
+				if len(livetrades) > 0 {
+					for _, livetrade := range livetrades {
+
+						t := time.Unix(livetrade.EntryTime, 0).UTC()
+						fmt.Println(t.Format("2006-01-02 15:04:05"))
+
+					}
+
+					// ۱. ساخت فایل اکسل (با اس
+					//تفاده از تابع GenerateExcelFile که قبلاً نوشتیم)
+					excelData, err := table.GenerateExcelFileWithBacktest(livetrades, livetrades)
+					if err != nil {
+						log.Println("❌ Error generating Excel:", err)
+						continue
+					}
+
+					// ۲. ارسال به تلگرام
+					telegramApiKey := os.Getenv("TELEGRAM_API_KEY")
+					appName := os.Getenv("APP_NAME")
+					telegramChatId := chatId
+
+					wins := 0
+					for _, livetrade := range livetrades {
+						if livetrade.PnL > 0 {
+							wins = wins + 1
+						}
+					}
+
+					winrate := (wins / len(livetrades)) * 100
+					oneHourBeforeString := time.Now().Add(-3 * time.Hour).Format("2006-01-02 15:04")
+					nowString := time.Now().Format("2006-01-02 15:04")
+
+					caption := fmt.Sprintf("report: %s \n strategy: %s | timeframe: %s \n winrate: %.2f | trades: %d \n start: %s \n end: %s",
+						"3 hour",
+						appName,
+						"15m",
+						float64(winrate),
+						len(livetrades),
+						oneHourBeforeString,
+						nowString)
+
+					rabbit, err := notification.NewRabbit(notification.RabbitConfig{
+						URL:   os.Getenv("RABBIT_URL"),
+						Queue: os.Getenv("RABBIT_QUEUE"),
+					})
+
+					if err != nil {
+						log.Fatalf("Failed to connect to RabbitMQ: %s", err)
+					}
+
+					err = rabbit.SendHistoryTrades(rabbitTrades)
+					if err != nil {
+						log.Fatalf("Failed to send test data: %s", err)
+					}
+					defer rabbit.Close()
+
+					// استفاده از تابع SendExcelToTelegram که قبلاً طراحی کردیم
+					err = table.SendExcelToTelegram(telegramApiKey, telegramChatId, excelData, caption)
+					if err != nil {
+						log.Println("❌ Failed to send Excel to Telegram:", err)
+					} else {
+						log.Println("✅ 3-Hour Excel report sent to Telegram successfully!")
+					}
+
+					if !p.scheduled {
+						if _, err := report.Clear("3h"); err != nil {
+							log.Println("❌ report clear failed:", err)
+						}
+					}
+				}
+			}
+
+			if result.Type == "HISTORY_24h" {
+				p, ok := popChat("24h")
+				if !ok {
+					log.Println("⚠️ history received but no report request pending, skipping")
+					continue
+				}
+				chatId := p.chatID
+
+				log.Println("📥 Received trade history from MT5")
+
+				var trades []HistoryTrade
+				// فرض بر این است که result.Data به صورت raw json array است
+				// اگر ساختار SocketResult شما متفاوت است، آن را تطبیق دهید
+				dataBytes, _ := json.Marshal(result.Data)
+				if err := json.Unmarshal(dataBytes, &trades); err != nil {
+					log.Println("❌ Failed to parse history JSON:", err)
+					continue
+				}
+
+				if len(trades) == 0 {
+					log.Println("⚠️ No closed trades found in the requested period.")
+					continue
+				}
+
+				// تبدیل به فرمت مورد نیاز اکسل
+				livetrades := make([]walking.WalkForwardTrade, 0, len(trades))
+				twentyHourBefore := time.Now().Add(-24 * time.Hour).Unix()
+
+				balanceLabels := make([]string, 0, len(trades))
+				balanceValues := make([]float64, 0, len(trades))
+
+				for _, t := range trades {
+
+					if t.OpenTime < twentyHourBefore {
+						continue
+					}
+
+					balanceLabels = append(balanceLabels, time.Unix(t.CloseTime, 0).UTC().Format("15:04"))
+					balanceValues = append(balanceValues, t.Balance)
+
+					livetrades = append(livetrades, walking.WalkForwardTrade{
+						EntryTime:  t.OpenTime,
+						ExitTime:   t.CloseTime,
+						Type:       t.Type,
+						EntryPrice: t.OpenPrice,
+						ExitPrice:  t.ClosePrice,
+						TP:         t.TP,
+						SL:         t.SL,
+						PnL:        t.Profit,
+					})
+				}
+
+				for i, j := 0, len(balanceLabels)-1; i < j; i, j = i+1, j-1 {
+					balanceLabels[i], balanceLabels[j] = balanceLabels[j], balanceLabels[i]
+					balanceValues[i], balanceValues[j] = balanceValues[j], balanceValues[i]
+				}
+
+				if len(livetrades) > 0 {
+					for _, livetrade := range livetrades {
+
+						t := time.Unix(livetrade.EntryTime, 0).UTC()
+						fmt.Println(t.Format("2006-01-02 15:04:05"))
+
+					}
+
+					// ۱. ساخت فایل اکسل (با اس
+					//تفاده از تابع GenerateExcelFile که قبلاً نوشتیم)
+					excelData, err := table.GenerateExcelFileWithBacktest(livetrades, livetrades)
+					if err != nil {
+						log.Println("❌ Error generating Excel:", err)
+						continue
+					}
+
+					// ۲. ارسال به تلگرام
+					telegramApiKey := os.Getenv("TELEGRAM_API_KEY")
+					appName := os.Getenv("APP_NAME")
+					telegramChatId := chatId
+
+					wins := 0
+					for _, livetrade := range livetrades {
+						if livetrade.PnL > 0 {
+							wins = wins + 1
+						}
+					}
+
+					winrate := (wins / len(livetrades)) * 100
+					twentyHourBeforeString := time.Now().Add(-24 * time.Hour).Format("2006-01-02 15:04")
+					nowString := time.Now().Format("2006-01-02 15:04")
+
+					caption := fmt.Sprintf("report: %s \n strategy: %s | timeframe: %s \n winrate: %.2f | trades: %d \n start: %s \n end: %s",
+						"24 hour",
+						appName,
+						"15m",
+						float64(winrate),
+						len(livetrades),
+						twentyHourBeforeString,
+						nowString)
+
+					// استفاده از تابع SendExcelToTelegram که قبلاً طراحی کردیم
+					err = table.SendExcelToTelegram(telegramApiKey, telegramChatId, excelData, caption)
+					if err != nil {
+						log.Println("❌ Failed to send Excel to Telegram:", err)
+					} else {
+						log.Println("✅ 24-Hour Excel report sent to Telegram successfully!")
+					}
+
+					if !p.scheduled {
+						if _, err := report.Clear("24h"); err != nil {
+							log.Println("❌ report clear failed:", err)
+						}
+					}
+					/*chartCaption := fmt.Sprintf("Balance Chart %s", appName)
+					chartURL, err := table.BuildBalanceChartURL(balanceLabels, balanceValues)
+					if err != nil {
+						log.Println("❌ Failed to build balance chart:", err)
+					} else if err := table.SendTelegramPhotoURL(telegramApiKey, telegramChatId, chartURL, chartCaption); err != nil {
+						log.Println("❌ Failed to send chart to Telegram:", err)
+					}*/
+
+				}
+			}
 		}
 	}
 }
 
-func placeOrder(client MTClient, symbol string, signal string, lot, price, tp, sl float64) {
+func placeOrder(client MTClient, symbol string, signal string, lot, volume, price, tp, sl, tpPnl, slPnl float64) database.OrderInfo {
 
 	// PLACE_ORDER|symbol|side|lot|tp|sl
 	cmd := fmt.Sprintf("PLACE_ORDER|%s|%s|%.3f|%.3f|%.3f", symbol, signal, lot, tp, sl)
@@ -323,18 +797,9 @@ func placeOrder(client MTClient, symbol string, signal string, lot, price, tp, s
 		log.Println("place order failed: ", err)
 	}
 
-	smsApiKey := os.Getenv("KAVENEGAR_API_KEY")
 	telegramApiKey := os.Getenv("TELEGRAM_API_KEY")
 	telegramChatId := os.Getenv("TELEGRAM_CHAT_ID")
-	mobileNumber := os.Getenv("MOBILE")
 	appName := os.Getenv("APP_NAME")
-
-	smsService := notification.NewKavenegarService(smsApiKey)
-	smsService.SendVerificationSMS(mobileNumber, "quantum-order", map[string]string{
-		"token":   symbol + "-" + appName,
-		"token3":  fmt.Sprintf("%f", price),
-		"token10": signal,
-	})
 
 	var sideDisplay string
 	switch signal {
@@ -344,18 +809,36 @@ func placeOrder(client MTClient, symbol string, signal string, lot, price, tp, s
 		sideDisplay = "⬇️ SELL"
 	}
 
+	info := database.OrderInfo{
+		Symbol:          symbol,
+		Side:            signal,
+		RequestedPrice:  price,
+		RequestedTP:     tp,
+		RequestedSL:     sl,
+		RequestedLot:    lot,
+		RequestedVolume: volume,
+		TPPnl:           tpPnl,
+		SLPnl:           slPnl,
+		PlacedAt:        time.Now(),
+	}
+
 	telegramService := notification.NewTelegramService(telegramApiKey)
 	text := fmt.Sprintf(""+
 		"📖 <b>Open</b> \n"+
 		"%s \n"+
 		"🔣 Symbol: %s \n"+
 		"📱 App: %s\n"+
+		"👀 Type: %s\n"+
 		"💲 Price: %f\n"+
-		"🟢 Tp: %f\n"+
-		"🔴 Sl: %f\n"+
+		"🟢 Tp-Price: %f\n"+
+		"🔴 Sl-Price: %f\n"+
+		"📐 Config Tp/Sl: %d / %d \n"+
+		"💳 Volume (USD): %f \n"+
 		"⏲️ Time: %s\n",
-		sideDisplay, symbol, appName, price, tp, sl, time.Now().Format("2006-01-02 15:04"))
+		sideDisplay, symbol, appName, "Market", price, tp, sl, int(tpPnl), int(slPnl), volume, time.Now().Format("2006-01-02 15:04"))
 	telegramService.SendMessage(telegramChatId, text, "HTML")
+
+	return info
 }
 
 func requestCandles(client MTClient, symbol string, timeframe string, candlesCount int) {
@@ -389,15 +872,15 @@ func updateOrder(client MTClient, ticket int64, stopLoss float64, takeProfit flo
 
 func inquiryOpenOrders(client MTClient, repo *database.FileRepository) {
 
-	allTickets := repo.GetAllTickets()
+	allTickets := repo.GetAllOrders()
 
 	if len(allTickets) > 0 {
 
-		for _, ticket := range allTickets {
+		for _, order := range allTickets {
 
-			if ticket > 0 {
+			if order.Ticket > 0 {
 
-				cmd := fmt.Sprintf("INQUIRY|%d\n", ticket)
+				cmd := fmt.Sprintf("INQUIRY|%d\n", order.Ticket)
 
 				fmt.Printf("sending CMD is: %s", cmd)
 
@@ -462,4 +945,173 @@ func riskFree(order OrderResult, buffer float64) (newSl float64) {
 
 func CalculatePriceAtPercent(entryPrice, tpPrice, percent float64) float64 {
 	return entryPrice + (tpPrice-entryPrice)*(percent/100.0)
+}
+
+func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo *database.FileRepository, lastBalance, tpPnlValue, slPnlValue float64, pendingOrders map[string]database.OrderInfo) {
+
+	lastClosedCandle, isClosed := getLastClosedCandle(htf, "M15")
+
+	isOrderOpen := false
+	allTickets := repo.GetAllTickets()
+
+	if len(allTickets) > 0 {
+
+		for _, ticket := range allTickets {
+
+			if ticket > 0 {
+				isOrderOpen = true
+			}
+		}
+	}
+
+	if isClosed && !isOrderOpen && lastClosedCandle.IsMarubozu() &&
+		lastClosedCandle.BodyPercentage() > 0.1 && lastClosedCandle.BodyPercentage() < 0.3 {
+
+		signalStr := "NONE"
+		signal := indicators.NoneSignal
+
+		if lastClosedCandle.IsGreen() {
+			signal = indicators.SellSignal
+			signalStr = "SELL"
+		} else if lastClosedCandle.IsRed() {
+			signal = indicators.BuySignal
+			signalStr = "BUY"
+		}
+
+		//amountUsd := 600.0
+		//leverage := 10.0
+		//maxLots, maxVolumeUSD := CalculateMaxVolume(amountUsd, lastClosedCandle.Close, leverage, 100)
+
+		lotRatio := int((lastBalance * 10) / lastClosedCandle.Close)
+		maxVolumeUSD := lastClosedCandle.Close * float64(lotRatio)
+		maxLots := 0.01 * float64(lotRatio)
+
+		tpPnl := tpPnlValue * float64(lotRatio)
+		slPnl := slPnlValue * float64(lotRatio)
+
+		if signal != indicators.NoneSignal {
+			var tpPrice float64
+			var slPrice float64
+			if signal == indicators.BuySignal {
+				tpPrice = CalculateTargetPrice(lastClosedCandle.Close, maxVolumeUSD, tpPnl, "XAU", "BUY")
+				slPrice = CalculateTargetPrice(lastClosedCandle.Close, maxVolumeUSD, slPnl, "XAU", "SELL")
+			} else {
+				tpPrice = CalculateTargetPrice(lastClosedCandle.Close, maxVolumeUSD, tpPnl, "XAU", "SELL")
+				slPrice = CalculateTargetPrice(lastClosedCandle.Close, maxVolumeUSD, slPnl, "XAU", "BUY")
+			}
+
+			pendingOrder := placeOrder(client, symbol, signalStr, maxLots, maxVolumeUSD, lastClosedCandle.Close, tpPrice, slPrice, tpPnl, slPnl)
+
+			key := fmt.Sprintf("%d_%s_%s", pendingOrder.PlacedAt.Unix(), symbol, signalStr)
+			pendingOrders[key] = pendingOrder
+
+		} else {
+			fmt.Println("⏸️ No valid signal detected based on Walk-Forward logic.")
+		}
+	}
+
+}
+
+func getLastClosedCandle(candles []models.Candle, timeframe string) (models.Candle, bool) {
+	if len(candles) == 0 {
+		return models.Candle{}, false
+	}
+
+	unixNow := time.Now().Unix()
+	tfSeconds := timeframeToSeconds(timeframe)
+
+	// محاسبه زمان باز شدن کندل فعلی به صورت time.Time
+	currentCandleOpenUnixMilli := unixNow - (unixNow % tfSeconds)
+	currentOpenTime := time.Unix(currentCandleOpenUnixMilli, 0).UTC()
+
+	log.Printf("current: %s",
+		time.Unix(currentCandleOpenUnixMilli, 0).UTC().Format("2006-01-02 15:04:05"),
+	)
+
+	log.Println(" --- ")
+
+	var lastClosed models.Candle
+	found := false
+
+	for _, c := range candles {
+		// استفاده از ReadableTime به جای Time
+		candleTime := time.Unix(c.Time, 0).UTC()
+
+		log.Printf("candle: %s",
+			candleTime,
+		)
+
+		log.Printf("time: %d", c.Time)
+
+		log.Printf("readbale: %s",
+			c.ReadableTime.UTC().Format("2006-01-02 15:04:05"),
+		)
+
+		log.Println(" --- ")
+
+		// شرط: زمان کندل باید اکیداً قبل از زمان باز شدن کندل فعلی باشد
+		if candleTime.Before(currentOpenTime) {
+			if !found || candleTime.After(lastClosed.ReadableTime.UTC()) {
+				lastClosed = c
+				found = true
+			}
+		}
+	}
+
+	if !found {
+		return models.Candle{}, found
+	}
+
+	return lastClosed, found
+}
+
+func requestHistory(client MTClient, count int) {
+	cmd := fmt.Sprintf("GET_HISTORY|%d\n", count)
+	err := client.SendCommand(cmd)
+	if err != nil {
+		log.Println("❌ Failed to request history:", err)
+	} else {
+		log.Printf("📊 Requested last %d closed trades from MT5", count)
+	}
+}
+
+// تابع تبدیل تایم‌فریم به ثانیه (همانند قبل)
+func timeframeToSeconds(tf string) int64 {
+	switch strings.ToUpper(tf) {
+	case "M1":
+		return 60
+	case "M5":
+		return 5 * 60
+	case "M15":
+		return 15 * 60
+	case "M30":
+		return 30 * 60
+	case "H1":
+		return 60 * 60
+	case "H4":
+		return 4 * 60 * 60
+	case "D1":
+		return 24 * 60 * 60
+	default:
+		return 15 * 60
+	}
+}
+
+func fmtTS(ts int64) string {
+	if ts <= 0 {
+		return "-"
+	}
+	return time.Unix(ts, 0).UTC().Format("2006-01-02 15:04:05")
+}
+
+func getEnvFloat(key string, def float64) float64 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return def
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		log.Fatalf("%s is invalid (%q): %v", key, raw, err)
+	}
+	return v
 }
