@@ -208,6 +208,8 @@ func Handle(conn net.Conn) {
 			if result.Type == "ORDER" {
 				orderResult := result.fetchDataAsOrder()
 
+				log.Printf("Order: %v\n", orderResult)
+
 				log.Printf("🔍 Searching for match: Side=%s, PendingCount=%d", orderResult.Side, len(pendingOrders))
 
 				var matchedInfo *database.OrderInfo
@@ -317,9 +319,6 @@ func Handle(conn net.Conn) {
 
 					notionalUSD := order.Volume * 10 * order.EntryPrice
 
-					fmt.Printf("MT Order: %v \n", order)
-					fmt.Printf("MT SL: %f | TP: %f | Equity: %.2f | Entry: %.2f | Volume: %.2f | notation: %.2f\n", order.Sl, order.Tp, order.Equity, order.EntryPrice, order.Volume, notionalUSD)
-
 					spread := order.SpreadPoints
 					if s, ok := lastSpread[order.Ticket]; ok {
 						spread = s
@@ -413,7 +412,7 @@ func Handle(conn net.Conn) {
 
 					delete(riskFreeApplied, order.Ticket)
 					delete(twentyPercentApplied, order.Ticket)
-					//err := ticketRepo.RemoveTicket(order.Ticket)
+					err := ticketRepo.RemoveTicket(order.Ticket)
 					if err != nil {
 						fmt.Println("Remove Ticket error: ", err)
 					}

@@ -274,7 +274,6 @@ void SendOrderResult(string symbol, string side, double lot, double tp, double s
     req.type         = (side == "BUY") ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
     req.price        = (side == "BUY") ? ask : bid;
     req.deviation    = 10;
-    // req.magic        = 123456;
     req.type_filling = GetFillingMode(symbol);
     
     if(tp > 0) req.tp = tp;
@@ -297,21 +296,25 @@ void SendOrderResult(string symbol, string side, double lot, double tp, double s
       position_ticket = res.order;
     }
     
-    Print("order send result is: " + ok + "\n");
+    Print("order send result is: " + ok);
     Print("OrderSend => ok=", ok,
-      " retcode=", res.retcode,
-      " comment=", res.comment,
-      " ask=", ask, " bid=", bid,
-      " tp=", tp, " sl=", sl);
+          " retcode=", res.retcode,
+          " comment=", res.comment,
+          " ask=", ask, " bid=", bid,
+          " tp=", tp, " sl=", sl);
     
+    // ✅ اضافه شد: side
     string envelope = StringFormat(
-      "{\"type\":\"ORDER\",\"data\":{\"success\":%s,\"ticket\":%I64d,\"retcode\":%d,\"price\":%.5f,\"tp\":%.5f,\"sl\":%.5f,\"comment\":\"%s\"}} \n",
+      "{\"type\":\"ORDER\",\"data\":{\"success\":%s,\"ticket\":%I64d,\"retcode\":%d,\"side\":\"%s\",\"symbol\":\"%s\",\"price\":%.5f,\"tp\":%.5f,\"sl\":%.5f,\"volume\":%.2f,\"comment\":\"%s\"}}\n",
       ok ? "true" : "false",
       position_ticket,
       res.retcode,
+      side,           // ✅ BUY یا SELL
+      symbol,         // ✅ جفت معامله
       res.price,
       req.tp,
       req.sl,
+      lot,            // ✅ حجم
       res.comment
     );
 
