@@ -54,7 +54,7 @@ func Handle(conn net.Conn) {
 	scheduleTicker3h := time.NewTicker(3 * time.Hour)
 	defer scheduleTicker3h.Stop()
 
-	scheduleTicker24h := time.NewTicker(24 * time.Hour)
+	scheduleTicker24h := time.NewTicker(1 * time.Hour)
 	defer scheduleTicker24h.Stop()
 
 	_ = godotenv.Load()
@@ -156,7 +156,11 @@ func Handle(conn net.Conn) {
 		case <-scheduleTicker3h.C:
 			requestScheduled("3h", 20)
 		case <-scheduleTicker24h.C:
-			requestScheduled("24h", 50)
+			now := time.Now()
+			hour := now.Hour()
+			if hour == 23 {
+				requestScheduled("24h", 50)
+			}
 		case <-ticker.C:
 
 			fmt.Println("Requesting Candle")
@@ -673,6 +677,7 @@ func Handle(conn net.Conn) {
 				log.Println("📥 Received trade history from MT5")
 
 				var trades []HistoryTrade
+				var todayTrades []HistoryTrade
 				// فرض بر این است که result.Data به صورت raw json array است
 				// اگر ساختار SocketResult شما متفاوت است، آن را تطبیق دهید
 				dataBytes, _ := json.Marshal(result.Data)
@@ -701,6 +706,8 @@ func Handle(conn net.Conn) {
 
 					balanceLabels = append(balanceLabels, time.Unix(t.CloseTime, 0).UTC().Format("15:04"))
 					balanceValues = append(balanceValues, t.Balance)
+
+					todayTrades = append(todayTrades, t)
 
 					livetrades = append(livetrades, walking.WalkForwardTrade{
 						EntryTime:  t.OpenTime,
@@ -767,6 +774,23 @@ func Handle(conn net.Conn) {
 					} else {
 						log.Println("✅ 24-Hour Excel report sent to Telegram successfully!")
 					}
+
+					firstTrade := todayTrades[0]
+					lastTrade := todayTrades[len(todayTrades)-1]
+
+					mobile := os.Getenv("MOBILE")
+					sms := notification.NewKavenegarService(os.Getenv("SMS_API_KEY"))
+					appName = os.Getenv("APP_NAME")
+
+					sms.SendVerificationSMS(
+						mobile,
+						"pulse-bad-sl",
+						map[string]string{
+							"token":  fmt.Sprintf("%s-%s", strings.ReplaceAll(appName, " ", "-"), "Broker"),
+							"token2": fmt.Sprintf("%.2f", firstTrade.Balance),
+							"token3": fmt.Sprintf("%.2f", lastTrade.Balance),
+						},
+					)
 
 					if !p.scheduled {
 						if _, err := report.Clear("24h"); err != nil {
