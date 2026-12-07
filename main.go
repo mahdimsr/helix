@@ -12,7 +12,7 @@ func main() {
 
 	const ADDRESS = "127.0.0.1:8585"
 
-	minutes := 15
+	minutes := 5
 
 	fmt.Printf("Starting Listener...")
 
@@ -39,7 +39,7 @@ func main() {
 
 		log.Printf("⌚ Next execution at: %s (waiting %v)", nextRun.Format(time.RFC3339), waitDuration)
 
-		time.Sleep(waitDuration)
+		//time.Sleep(waitDuration)
 
 		go metatrader.Handle(conn)
 	}

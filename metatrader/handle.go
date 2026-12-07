@@ -34,7 +34,7 @@ func Handle(conn net.Conn) {
 	}(conn)
 	client := NewMT5Client(conn)
 
-	ticker := time.NewTicker(15 * time.Minute)
+	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
 
 	tickerSec := time.NewTicker(3 * time.Minute)
@@ -63,9 +63,9 @@ func Handle(conn net.Conn) {
 	tpPnlValue := getEnvFloat("TP_PNL", 20.0)
 	slPnlValue := getEnvFloat("SL_PNL", 2.0)
 
-	symbol := "BTCUSD.ecn"
+	symbol := "XAUUSD.ecn"
 	timeframe := "PERIOD_M5"
-	candlesCount := 200
+	candlesCount := 500
 	slCount = 0
 
 	riskFreeApplied := make(map[int64]bool)
@@ -195,8 +195,9 @@ func Handle(conn net.Conn) {
 			if result.Type == "CANDLES" {
 				candles := result.fetchDataAsCandle()
 
-				fmt.Printf("Fetch %d candles \n", len(candles))
+				fmt.Printf("Fetch COUNT %d candles \n", len(candles))
 
+				time.Sleep(500 * time.Millisecond)
 				orderBalance := max(lastBalance, 700)
 				if true {
 					evaluateStrategy(symbol, candles, *client, ticketRepo, orderBalance, tpPnlValue, slPnlValue, pendingOrders)
@@ -950,7 +951,7 @@ func CalculatePriceAtPercent(entryPrice, tpPrice, percent float64) float64 {
 
 func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo *database.FileRepository, lastBalance, tpPnlValue, slPnlValue float64, pendingOrders map[string]database.OrderInfo) {
 
-	lastClosedCandle, isClosed := getLastClosedCandle(htf, "M15")
+	lastClosedCandle, isClosed := getLastClosedCandle(htf, "M5")
 
 	isOrderOpen := false
 	allTickets := repo.GetAllTickets()
@@ -974,20 +975,18 @@ func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo 
 		sensitivity := getEnvFloat("SENSITIVITY", 10)
 		signal = strategy.CalculateSignal(htf, int(atr), int(sensitivity))
 
-		if lastClosedCandle.IsGreen() {
-			signal = indicators.SellSignal
+		if signal == indicators.SellSignal {
 			signalStr = "SELL"
-		} else if lastClosedCandle.IsRed() {
-			signal = indicators.BuySignal
+		} else if signal == indicators.BuySignal {
 			signalStr = "BUY"
 		}
 
-		leverage := 10.0
-		maxLots, maxVolumeUSD := CalculateMaxVolume(lastBalance, lastClosedCandle.Close, leverage, 100)
+		//leverage := 10.0
+		//maxLots, maxVolumeUSD := CalculateMaxVolume(lastBalance, lastClosedCandle.Close, leverage, 100)
 
 		//lotRatio := int((lastBalance * 10) / lastClosedCandle.Close)
-		//maxVolumeUSD := lastClosedCandle.Close * float64(lotRatio)
-		//maxLots := 0.01 * float64(lotRatio)
+		maxVolumeUSD := 180.0 * 5
+		maxLots := 0.01 * 5
 
 		if signal != indicators.NoneSignal {
 

@@ -3,6 +3,7 @@ package indicators
 import (
 	"helix/models"
 	"math"
+	"sort"
 )
 
 func BacktestUTBot(candles []models.Candle, sensitivity float64, atrPeriod int) []models.Trade {
@@ -10,6 +11,11 @@ func BacktestUTBot(candles []models.Candle, sensitivity float64, atrPeriod int) 
 	if n == 0 {
 		return nil
 	}
+
+	// ✅ مرتب‌سازی کندل‌ها بر اساس زمان (از قدیمی به جدید)
+	sort.Slice(candles, func(i, j int) bool {
+		return candles[i].Time < candles[j].Time
+	})
 
 	trs := make([]float64, n)
 	atrs := make([]float64, n)
@@ -30,17 +36,14 @@ func BacktestUTBot(candles []models.Candle, sensitivity float64, atrPeriod int) 
 		time := candles[i].Time
 
 		// --- 2. آپدیت مقادیر Runup و Risk برای ترید باز فعلی ---
-		// این کار قبل از بررسی خروج انجام می‌شود تا نوسانات کندل فعلی روی ترید باز اعمال شود
 		if currentTrade != nil {
 			if currentTrade.Type == "Long" {
-				// Runup برای لانگ (بالاترین قیمت)
 				if high > currentTrade.RunupPrice {
 					currentTrade.RunupPrice = high
 					currentTrade.RunupTime = time
 					currentTrade.RunupPercent = ((high - currentTrade.OpenPrice) / currentTrade.OpenPrice) * 100
 					currentTrade.RunupDuration = time - currentTrade.OpenTime
 				}
-				// Risk برای لانگ (پایین‌ترین قیمت)
 				if low < currentTrade.RiskPrice {
 					currentTrade.RiskPrice = low
 					currentTrade.RiskTime = time
@@ -48,14 +51,12 @@ func BacktestUTBot(candles []models.Candle, sensitivity float64, atrPeriod int) 
 					currentTrade.RiskDuration = time - currentTrade.OpenTime
 				}
 			} else { // Short
-				// Runup برای شورت (پایین‌ترین قیمت)
 				if low < currentTrade.RunupPrice {
 					currentTrade.RunupPrice = low
 					currentTrade.RunupTime = time
 					currentTrade.RunupPercent = ((currentTrade.OpenPrice - low) / currentTrade.OpenPrice) * 100
 					currentTrade.RunupDuration = time - currentTrade.OpenTime
 				}
-				// Risk برای شورت (بالاترین قیمت)
 				if high > currentTrade.RiskPrice {
 					currentTrade.RiskPrice = high
 					currentTrade.RiskTime = time
@@ -104,13 +105,9 @@ func BacktestUTBot(candles []models.Candle, sensitivity float64, atrPeriod int) 
 		sellSignal := closePrice < stop && below
 
 		prevStop = stop
-		// ذخیره استاپ برای دور بعد
 
 		// --- 4. منطق باز و بسته کردن معاملات ---
-
-		// اگر سیگنال خرید داریم
 		if buySignal {
-			// اگر ترید شورت باز است، آن را می‌بندیم
 			if currentTrade != nil && currentTrade.Type == "Short" {
 				currentTrade.ClosePrice = closePrice
 				currentTrade.CloseTime = time
@@ -118,23 +115,20 @@ func BacktestUTBot(candles []models.Candle, sensitivity float64, atrPeriod int) 
 				trades = append(trades, *currentTrade)
 				currentTrade = nil
 			}
-			// باز کردن ترید لانگ جدید
 			if currentTrade == nil {
 				currentTrade = &models.Trade{
 					Type:        "Long",
 					OpenPrice:   closePrice,
 					OpenTime:    time,
-					RunupPrice:  closePrice, // مقداردهی اولیه
-					RiskPrice:   closePrice, // مقداردهی اولیه
+					RunupPrice:  closePrice,
+					RiskPrice:   closePrice,
 					ATR:         atrPeriod,
 					Sensitivity: sensitivity,
 				}
 			}
 		}
 
-		// اگر سیگنال فروش داریم
 		if sellSignal {
-			// اگر ترید لانگ باز است، آن را می‌بندیم
 			if currentTrade != nil && currentTrade.Type == "Long" {
 				currentTrade.ClosePrice = closePrice
 				currentTrade.CloseTime = time
@@ -142,14 +136,13 @@ func BacktestUTBot(candles []models.Candle, sensitivity float64, atrPeriod int) 
 				trades = append(trades, *currentTrade)
 				currentTrade = nil
 			}
-			// باز کردن ترید شورت جدید
 			if currentTrade == nil {
 				currentTrade = &models.Trade{
 					Type:        "Short",
 					OpenPrice:   closePrice,
 					OpenTime:    time,
-					RunupPrice:  closePrice, // مقداردهی اولیه
-					RiskPrice:   closePrice, // مقداردهی اولیه
+					RunupPrice:  closePrice,
+					RiskPrice:   closePrice,
 					ATR:         atrPeriod,
 					Sensitivity: sensitivity,
 				}
@@ -157,7 +150,7 @@ func BacktestUTBot(candles []models.Candle, sensitivity float64, atrPeriod int) 
 		}
 	}
 
-	// بستن آخرین ترید باز در انتهای داده‌ها (اختیاری)
+	// بستن آخرین ترید
 	if currentTrade != nil {
 		lastCandle := candles[n-1]
 		currentTrade.ClosePrice = lastCandle.Close
