@@ -401,9 +401,9 @@ func Handle(conn net.Conn) {
 							mobile,
 							"pulse-bad-sl",
 							map[string]string{
-								"token":   appName,
+								"token":   strings.ReplaceAll(appName, " ", "-"),
 								"token2":  fmt.Sprintf("%d", order.Ticket),
-								"token3":  fmt.Sprintf("(%.2f and %.2f)", absProfit, absSlValue),
+								"token3":  fmt.Sprintf("(%.2f-%.2f)", absProfit, absSlValue),
 								"token10": fmt.Sprintf("%.2f", balance),
 								"token20": closeTime,
 							},
