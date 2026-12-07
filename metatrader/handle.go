@@ -63,9 +63,9 @@ func Handle(conn net.Conn) {
 	tpPnlValue := getEnvFloat("TP_PNL", 20.0)
 	slPnlValue := getEnvFloat("SL_PNL", 2.0)
 
-	symbol := "XAUUSD"
-	timeframe := "PERIOD_M15"
-	candlesCount := 3
+	symbol := "BTCUSD.ecn"
+	timeframe := "PERIOD_M5"
+	candlesCount := 200
 	slCount = 0
 
 	riskFreeApplied := make(map[int64]bool)
@@ -198,7 +198,7 @@ func Handle(conn net.Conn) {
 				fmt.Printf("Fetch %d candles \n", len(candles))
 
 				orderBalance := max(lastBalance, 700)
-				if gate.IsActive() {
+				if true {
 					evaluateStrategy(symbol, candles, *client, ticketRepo, orderBalance, tpPnlValue, slPnlValue, pendingOrders)
 				} else {
 					log.Println("⏸️ trading disabled by API, skipping signal")
@@ -969,7 +969,10 @@ func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo 
 
 		signalStr := "NONE"
 		signal := indicators.NoneSignal
-		signal = strategy.CalculateSignal(htf, 1, 1)
+
+		atr := getEnvFloat("ATR", 50)
+		sensitivity := getEnvFloat("SENSITIVITY", 10)
+		signal = strategy.CalculateSignal(htf, int(atr), int(sensitivity))
 
 		if lastClosedCandle.IsGreen() {
 			signal = indicators.SellSignal
@@ -1026,18 +1029,6 @@ func getLastClosedCandle(candles []models.Candle, timeframe string) (models.Cand
 	for _, c := range candles {
 		// استفاده از ReadableTime به جای Time
 		candleTime := time.Unix(c.Time, 0).UTC()
-
-		log.Printf("candle: %s",
-			candleTime,
-		)
-
-		log.Printf("time: %d", c.Time)
-
-		log.Printf("readbale: %s",
-			c.ReadableTime.UTC().Format("2006-01-02 15:04:05"),
-		)
-
-		log.Println(" --- ")
 
 		// شرط: زمان کندل باید اکیداً قبل از زمان باز شدن کندل فعلی باشد
 		if candleTime.Before(currentOpenTime) {

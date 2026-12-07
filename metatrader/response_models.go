@@ -54,7 +54,6 @@ type HistoryTrade struct {
 	CloseTime  int64   `json:"close_time"`
 	Balance    float64 `json:"balance"`
 	Comment    string  `json:"comment"`
-	Profit     float64 `json:"profit"`
 	Side       string  `json:"side"`
 }
 
