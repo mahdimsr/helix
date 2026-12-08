@@ -36,7 +36,7 @@ func Handle(conn net.Conn) {
 	ticker := time.NewTicker(15 * time.Minute)
 	defer ticker.Stop()
 
-	tickerSec := time.NewTicker(3 * time.Minute)
+	tickerSec := time.NewTicker(30 * time.Second)
 	defer tickerSec.Stop()
 
 	ticker1h := time.NewTicker(6 * time.Minute)
