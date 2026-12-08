@@ -1,9 +1,8 @@
 package main
 
 import (
-	"context"
 	"fmt"
-	"helix/database"
+	"helix/exchange"
 	"helix/indicators"
 	"log"
 	"sort"
@@ -11,24 +10,27 @@ import (
 
 func main() {
 
-	db := database.MongoConnect()
-	candlesRepo := database.NewCandleRepository(&db)
+	//db := database.MongoConnect()
+	//candlesRepo := database.NewCandleRepository(&db)
 
-	symbol := "XAUUSD"
-	timeframe := "5m"
-	startTime := "2026-08-01"
-	endTime := "2026-12-01"
+	symbol := "XAUTUSDT"
+	timeframe := "1h"
+	startTime := "2026-12-01"
+	endTime := "2026-12-09"
 
-	candles, err := candlesRepo.Fetch(context.Background(), symbol, timeframe, startTime, endTime)
+	log.Println("Fetching Candles...")
+	candles, err := exchange.GetAllCandlesByDateString(symbol, timeframe, startTime, endTime)
 	if err != nil {
-		log.Fatalf("Error getching candle: %d", err)
+		log.Fatal(err)
 	}
+	log.Printf("%d candles fetched...\n", len(candles))
 
 	var allResults []indicators.OptimizationResult
 
-	for tp := 0.01; tp <= 10.00; tp += 0.05 {
+	log.Print("Executing Backtests...")
+	for tp := 0.1; tp <= 10.00; tp += 0.05 {
 		// حلقه برای SL از 0.01 تا 2.00 با فاصله 0.05
-		for sl := 0.01; sl <= 5.00; sl += 0.05 {
+		for sl := 0.1; sl <= 5.00; sl += 0.05 {
 			// اگه SL کمتر از TP باشه، skip کن (منطقی نیست)
 			if sl <= tp {
 				continue
@@ -121,13 +123,13 @@ func main() {
 	// اگه خواستی همه نتایج رو ببینی
 	fmt.Printf("\nTotal configurations tested: %d\n", len(allResults))
 
-	/*newCandles, newerr := candlesRepo.Fetch(context.Background(), symbol, timeframe, "2026-09-01", "2026-09-20")
-	if newerr != nil {
-		log.Fatalf("Error getching candle: %d", err)
-	}
+	/*newCandles, err := exchange.GetAllCandlesByDateString(symbol, timeframe, "2026-11-21", "2026-12-09")
+	if err != nil {
+		log.Fatal(err)
+	}*/
 
-	details := indicators.BacktestUTBotDetail(newCandles, 8, 50, 0.26, 2.95)
-	fmt.Printf("Trads count: %d\n", len(details.Trades))
+	details := indicators.BacktestUTBotDetail(candles, 4, 30, 0.35, 2.90)
+	log.Printf("Trades count: %d\n", len(details.Trades))
 	for _, t := range details.Trades {
 		duration := t.ExitTime.Sub(t.EntryTime)
 		fmt.Printf("%s | %s → %s (%s) | Entry: %.2f | Exit: %.2f | %s | %.2f%%\n",
@@ -137,5 +139,5 @@ func main() {
 			duration,
 			t.EntryPrice, t.ExitPrice,
 			t.ExitReason, t.GainPercent)
-	}*/
+	}
 }
