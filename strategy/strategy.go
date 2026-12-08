@@ -17,8 +17,7 @@ func CalculateSignal(candles []models.Candle, ATR int, Sensitivity int) indicato
 	for _, tradeRange := range trades {
 		t := time.Unix(tradeRange.OpenTime, 0).UTC().Format("2006-01-02 15:04:05")
 
-		fmt.Printf("Trade | open:%.4f type:%s time:%s timestamP: %d \n", tradeRange.OpenPrice, tradeRange.Type, t, tradeRange.OpenTime)
-
+		fmt.Printf("Trade | open:%.4f type:%s time:%s timestamp: %d \n", tradeRange.OpenPrice, tradeRange.Type, t, tradeRange.OpenTime)
 	}
 
 	trade := trades[len(trades)-1]

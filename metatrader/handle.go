@@ -34,7 +34,7 @@ func Handle(conn net.Conn) {
 	}(conn)
 	client := NewMT5Client(conn)
 
-	ticker := time.NewTicker(5 * time.Minute)
+	ticker := time.NewTicker(1 * time.Hour)
 	defer ticker.Stop()
 
 	tickerSec := time.NewTicker(3 * time.Minute)
@@ -64,7 +64,7 @@ func Handle(conn net.Conn) {
 	slPnlValue := getEnvFloat("SL_PNL", 2.0)
 
 	symbol := "XAUUSD.ecn"
-	timeframe := "PERIOD_M5"
+	timeframe := "PERIOD_H1"
 	candlesCount := 500
 	slCount = 0
 
