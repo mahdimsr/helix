@@ -782,9 +782,23 @@ func Handle(conn net.Conn) {
 					sms := notification.NewKavenegarService(os.Getenv("SMS_API_KEY"))
 					appName = os.Getenv("APP_NAME")
 
+					telegramApiKey = os.Getenv("TELEGRAM_API_KEY")
+					telegramChatId = os.Getenv("TELEGRAM_RESULT_ID")
+
+					telegramService := notification.NewTelegramService(telegramApiKey)
+
+					text := fmt.Sprintf(
+						"<b>Daily Balance Report</b> \n"+
+							"📱 App: %s\n"+
+							"💳 Start Of Day: %0.2f \n"+
+							"💳 End Of Day: %0.2f \n",
+						appName, firstTrade.Balance, lastTrade.Balance)
+
+					telegramService.SendMessage(telegramChatId, text, "HTML")
+
 					sms.SendVerificationSMS(
 						mobile,
-						"pulse-bad-sl",
+						"bot-daily-report",
 						map[string]string{
 							"token":  fmt.Sprintf("%s-%s", strings.ReplaceAll(appName, " ", "-"), "Broker"),
 							"token2": fmt.Sprintf("%.2f", firstTrade.Balance),
