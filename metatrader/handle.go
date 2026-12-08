@@ -407,8 +407,8 @@ func Handle(conn net.Conn) {
 							map[string]string{
 								"token":   strings.ReplaceAll(appName, " ", "-"),
 								"token2":  fmt.Sprintf("%d", order.Ticket),
-								"token3":  fmt.Sprintf("(%.2f-%.2f)", absProfit, absSlValue),
-								"token10": fmt.Sprintf("%.2f", balance),
+								"token3":  fmt.Sprintf("%.2f", absSlValue),
+								"token10": fmt.Sprintf("%.2f", absProfit),
 								"token20": closeTime,
 							},
 						)
