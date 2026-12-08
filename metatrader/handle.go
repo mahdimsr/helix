@@ -394,7 +394,7 @@ func Handle(conn net.Conn) {
 
 					fmt.Printf("telegram msg: \n %s", text)
 
-					absSlValue := math.Abs(slPnlValue)
+					absSlValue := math.Abs(localSavedOrder.SLPnl)
 					absProfit := math.Abs(profit)
 
 					if orderResult == "SL" && absProfit > absSlValue {
@@ -405,7 +405,7 @@ func Handle(conn net.Conn) {
 							mobile,
 							"pulse-bad-sl",
 							map[string]string{
-								"token":   strings.ReplaceAll(appName, " ", "-"),
+								"token":   fmt.Sprintf("%s-%.2f", strings.ReplaceAll(appName, " ", "-"), balance),
 								"token2":  fmt.Sprintf("%d", order.Ticket),
 								"token3":  fmt.Sprintf("%.2f", absSlValue),
 								"token10": fmt.Sprintf("%.2f", absProfit),
