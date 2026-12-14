@@ -1002,7 +1002,7 @@ func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo 
 	}
 
 	if isClosed && !isOrderOpen && lastClosedCandle.IsMarubozu() &&
-		lastClosedCandle.BodyPercentage() > 0.1 && lastClosedCandle.BodyPercentage() < 0.3 {
+		lastClosedCandle.BodyPercentage() > 0.2 && lastClosedCandle.BodyPercentage() < 0.4 {
 
 		signalStr := "NONE"
 		signal := indicators.NoneSignal
