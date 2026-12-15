@@ -680,6 +680,8 @@ func Handle(conn net.Conn) {
 				log.Println("📥 Received trade history from MT5")
 
 				var trades []HistoryTrade
+				var todayTrades []HistoryTrade
+
 				// فرض بر این است که result.Data به صورت raw json array است
 				// اگر ساختار SocketResult شما متفاوت است، آن را تطبیق دهید
 				dataBytes, _ := json.Marshal(result.Data)
@@ -708,6 +710,8 @@ func Handle(conn net.Conn) {
 
 					balanceLabels = append(balanceLabels, time.Unix(t.CloseTime, 0).UTC().Format("15:04"))
 					balanceValues = append(balanceValues, t.Balance)
+
+					todayTrades = append(todayTrades, t)
 
 					livetrades = append(livetrades, walking.WalkForwardTrade{
 						EntryTime:  t.OpenTime,
@@ -789,6 +793,45 @@ func Handle(conn net.Conn) {
 					}*/
 
 				}
+
+				firstTrade := trades[0]
+				lastTrade := trades[0]
+
+				if len(todayTrades) > 0 {
+					firstTrade = todayTrades[len(todayTrades)-1]
+					lastTrade = todayTrades[0]
+				}
+
+				today := time.Now().UTC().Format("2006-01-02")
+
+				mobile := os.Getenv("MOBILE")
+				appName := os.Getenv("APP_NAME")
+				sms := notification.NewKavenegarService(os.Getenv("SMS_API_KEY"))
+				messageTitle := fmt.Sprintf("%s", strings.ReplaceAll(appName, " ", "-"))
+
+				telegramApiKey := os.Getenv("TELEGRAM_API_KEY")
+				telegramChatId := os.Getenv("TELEGRAM_RESULT_ID")
+				telegramService := notification.NewTelegramService(telegramApiKey)
+
+				text := fmt.Sprintf(
+					"<b>Daily Balance Report</b> \n"+
+						"📱 App: %s\n"+
+						"💳 Start Of Day: %0.2f \n"+
+						"💳 End Of Day: %0.2f \n"+
+						"📅 Date: %s \n",
+					messageTitle, firstTrade.Balance, lastTrade.Balance, today)
+				telegramService.SendMessage(telegramChatId, text, "HTML")
+
+				sms.SendVerificationSMS(
+					mobile,
+					"bot-daily-report",
+					map[string]string{
+						"token":   messageTitle,
+						"token2":  fmt.Sprintf("%.2f", firstTrade.Balance),
+						"token3":  fmt.Sprintf("%.2f", lastTrade.Balance),
+						"token10": today,
+					},
+				)
 			}
 		}
 	}
