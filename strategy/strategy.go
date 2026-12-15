@@ -28,7 +28,7 @@ func CalculateSignal(candles []models.Candle, ATR int, Sensitivity int) indicato
 	fmt.Printf("NOW | %s \n", now.Format("2006-01-02 15:04:05"))
 	fmt.Printf("DIFF | %3.f \n", diffInMinutes)
 
-	if diffInMinutes <= 4 {
+	if diffInMinutes <= 20 {
 
 		if trade.Type == "Long" {
 			return indicators.BuySignal
