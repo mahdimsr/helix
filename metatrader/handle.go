@@ -591,6 +591,8 @@ func Handle(conn net.Conn) {
 						Profit:     t.Profit,
 						Balance:    t.Balance,
 						Volume:     t.Volume,
+						TpPnl:      tpPnlValue,
+						SlPnl:      slPnlValue,
 					})
 				}
 

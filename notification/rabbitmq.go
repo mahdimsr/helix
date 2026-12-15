@@ -42,6 +42,8 @@ type HistoryTrade struct {
 	CloseTime  int64   `json:"close_time"`
 	Balance    float64 `json:"balance"`
 	Comment    string  `json:"comment"`
+	TpPnl      float64 `json:"tp_pnl"`
+	SlPnl      float64 `json:"sl_pnl"`
 }
 
 // NewRabbit اتصال می‌گیرد و queue را declare می‌کند.
