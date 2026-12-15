@@ -55,7 +55,7 @@ func Handle(conn net.Conn) {
 	scheduleTicker3h := time.NewTicker(3 * time.Hour)
 	defer scheduleTicker3h.Stop()
 
-	scheduleTicker24h := time.NewTicker(24 * time.Hour)
+	scheduleTicker24h := time.NewTicker(1 * time.Hour)
 	defer scheduleTicker24h.Stop()
 
 	_ = godotenv.Load()
@@ -157,7 +157,11 @@ func Handle(conn net.Conn) {
 		case <-scheduleTicker3h.C:
 			requestScheduled("3h", 20)
 		case <-scheduleTicker24h.C:
-			requestScheduled("24h", 50)
+			now := time.Now()
+			hour := now.Hour()
+			if hour == 23 {
+				requestScheduled("24h", 50)
+			}
 		case <-ticker.C:
 
 			fmt.Println("Requesting Candle")
