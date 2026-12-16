@@ -273,19 +273,19 @@ func Handle(conn net.Conn) {
 					//isBuy := order.Side == "BUY"
 					//progressPercent := calculateTPProgress(order.EntryPrice, order.Tp, order.Price)
 
-					comment := order.ParsComment()
+					//comment := order.ParsComment()
 
-					profitString := comment["PRF"]
-					profitFloat, _ := strconv.ParseFloat(strings.TrimSpace(profitString), 64)
+					//profitString := comment["PRF"]
+					//profitFloat, _ := strconv.ParseFloat(strings.TrimSpace(profitString), 64)
 
 					// by pnl
 					/*if profitFloat > 7 {
 						closeOrder(*client, order.Ticket)
 					}*/
 
-					if profitFloat < -(slPnlValue * 0.9) {
+					/*if profitFloat < -(slPnlValue * 0.9) {
 						closeOrder(*client, order.Ticket)
-					}
+					}*/
 
 					// by percentage
 					/*if progressPercent >= 20 {
