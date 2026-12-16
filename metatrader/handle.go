@@ -7,7 +7,6 @@ import (
 	"helix/indicators"
 	"helix/models"
 	"helix/notification"
-	"helix/strategy"
 	"helix/table"
 	"helix/walking"
 	"io"
