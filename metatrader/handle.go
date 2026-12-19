@@ -626,7 +626,7 @@ func Handle(conn net.Conn) {
 				threeHoursBefore := time.Now().Add(-3 * time.Hour).Unix()
 
 				atr := getEnvFloat("ATR", 0)
-				sens := getEnvFloat("SENS", 0)
+				sens := getEnvFloat("SENSITIVITY", 0)
 				tp := getEnvFloat("TP_PNL", 0)
 				sl := getEnvFloat("SL_PNL", 0)
 				metaInfo := os.Getenv("META_INFO")
