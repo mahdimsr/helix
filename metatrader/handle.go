@@ -623,10 +623,10 @@ func Handle(conn net.Conn) {
 				livetrades := make([]walking.WalkForwardTrade, 0, len(trades))
 				rabbitTrades := make([]notification.HistoryTrade, 0, len(trades))
 
-				oneHoursBefore := time.Now().Add(-3 * time.Hour).Unix()
+				threeHoursBefore := time.Now().Add(-3 * time.Hour).Unix()
 				for _, t := range trades {
 
-					if t.OpenTime < oneHoursBefore {
+					if t.CloseTime < threeHoursBefore {
 						continue
 					}
 
