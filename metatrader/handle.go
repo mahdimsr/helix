@@ -63,7 +63,7 @@ func Handle(conn net.Conn) {
 	tpPnlValue := getEnvFloat("TP_PNL", 20.0)
 	slPnlValue := getEnvFloat("SL_PNL", 2.0)
 
-	symbol := "XAUUSD.ecn"
+	symbol := "BTCUSD"
 	timeframe := "PERIOD_H1"
 	candlesCount := 500
 	slCount = 0
@@ -269,10 +269,6 @@ func Handle(conn net.Conn) {
 						lastSpread[order.Ticket] = order.SpreadPoints
 					}
 
-					//buffer := 8.0
-					//isBuy := order.Side == "BUY"
-					//progressPercent := calculateTPProgress(order.EntryPrice, order.Tp, order.Price)
-
 					comment := order.ParsComment()
 
 					profitString := comment["PRF"]
@@ -287,23 +283,41 @@ func Handle(conn net.Conn) {
 						closeOrder(*client, order.Ticket)
 					}
 
+					progressPercent := calculateTPProgress(order.EntryPrice, order.Tp, order.Price)
+
+					telegramApiKey := os.Getenv("TELEGRAM_API_KEY")
+					telegramChatId := os.Getenv("TELEGRAM_RESULT_ID")
+					appName := os.Getenv("APP_NAME")
+					telegramService := notification.NewTelegramService(telegramApiKey)
+
 					// by percentage
-					/*if progressPercent >= 20 {
-						riskFreeSl := riskFree(order, 0.3)
+					riskFreeSl := riskFree(order, 0.3)
+					if isInRange(progressPercent, 10, 20) {
+						log.Printf("Risk free price: %.2f", riskFreeSl)
 
 						_, ok := riskFreeApplied[order.Ticket]
 
 						if !ok {
 							err = updateOrder(*client, order.Ticket, riskFreeSl, order.Tp)
 							if err != nil {
-								// notify
+								text := fmt.Sprintf(
+									"<b>ST Moved</b> \n"+
+										"🆔 Ticket ID: #%d \n"+
+										"🔣 Symbol: %s \n"+
+										"📱 App: %s\n"+
+										"📐 New SL: %.2f"+
+										"📐 New Tp: %.2f"+
+										"🗽 State: %s",
+									order.Ticket, symbol, appName, riskFreeSl, order.Tp, "Risk Free")
+
+								telegramService.SendMessage(telegramChatId, text, "HTML")
 							}
 
 							riskFreeApplied[order.Ticket] = true
 						}
 					}
 
-					if progressPercent >= 45 {
+					if isInRange(progressPercent, 30, 40) {
 
 						newSl := CalculatePriceAtPercent(order.EntryPrice, order.Tp, 20)
 						_, twentyPercentExists := twentyPercentApplied[order.Ticket]
@@ -311,12 +325,22 @@ func Handle(conn net.Conn) {
 
 							err = updateOrder(*client, order.Ticket, newSl, order.Tp)
 							if err != nil {
-								// notify
+								text := fmt.Sprintf(
+									"<b>ST Moved</b> \n"+
+										"🆔 Ticket ID: #%d \n"+
+										"🔣 Symbol: %s \n"+
+										"📱 App: %s\n"+
+										"📐 New SL: %.2f"+
+										"📐 New Tp: %.2f"+
+										"🗽 State: %s",
+									order.Ticket, symbol, appName, newSl, order.Tp, "Price at 30% of Tp")
+
+								telegramService.SendMessage(telegramChatId, text, "HTML")
 							}
 
 							twentyPercentApplied[order.Ticket] = true
 						}
-					}*/
+					}
 
 				case 2000:
 					log.Printf("🔒 Position CLOSED. Close Price: %.5f | Info: %s", order.Price, order.Comment)
@@ -1021,6 +1045,7 @@ func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo 
 		atr := getEnvFloat("ATR", 50)
 		sensitivity := getEnvFloat("SENSITIVITY", 10)
 		signal = strategy.CalculateSignal(htf, int(atr), int(sensitivity))
+		signal = indicators.BuySignal
 
 		if signal == indicators.SellSignal {
 			signalStr = "SELL"
@@ -1141,4 +1166,12 @@ func getEnvFloat(key string, def float64) float64 {
 		log.Fatalf("%s is invalid (%q): %v", key, raw, err)
 	}
 	return v
+}
+
+// isInRange بررسی می‌کند که آیا مقدار value بین دو مقدار min و max قرار دارد یا نه.
+// ترتیب min و max اهمیتی ندارد و بازه به صورت شامل مرزها (inclusive) در نظر گرفته می‌شود.
+func isInRange(value, bound1, bound2 float64) bool {
+	lower := math.Min(bound1, bound2)
+	upper := math.Max(bound1, bound2)
+	return value >= lower && value <= upper
 }
