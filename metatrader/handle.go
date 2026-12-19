@@ -624,6 +624,13 @@ func Handle(conn net.Conn) {
 				rabbitTrades := make([]notification.HistoryTrade, 0, len(trades))
 
 				threeHoursBefore := time.Now().Add(-3 * time.Hour).Unix()
+
+				atr := getEnvFloat("ATR", 0)
+				sens := getEnvFloat("SENS", 0)
+				tp := getEnvFloat("TP_PNL", 0)
+				sl := getEnvFloat("SL_PNL", 0)
+				metaInfo := os.Getenv("META_INFO")
+
 				for _, t := range trades {
 
 					if t.CloseTime < threeHoursBefore {
@@ -653,6 +660,8 @@ func Handle(conn net.Conn) {
 						Profit:     t.Profit,
 						Balance:    t.Balance,
 						Volume:     t.Volume,
+						Symbol:     symbol,
+						Comment:    fmt.Sprintf("ATR:%d|SENS:%d|TP:%.2f|SL:%.2f|ID:%d|Account:%s", int(atr), int(sens), tp, sl, t.Ticket, metaInfo),
 					})
 				}
 
