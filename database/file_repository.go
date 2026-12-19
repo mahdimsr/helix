@@ -174,3 +174,22 @@ func (r *FileRepository) saveToFile() error {
 	}
 	return os.WriteFile(r.filePath, data, 0644)
 }
+
+func (r *FileRepository) UpdateOrderPartial(ticket int64, updateFn func(*OrderInfo)) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	order, exists := r.orders[ticket]
+	if !exists {
+		log.Printf("❌ Ticket %d not found for update", ticket)
+		return nil
+	}
+
+	// تابع رو روی order اعمال کن
+	updateFn(&order)
+
+	r.orders[ticket] = order
+	log.Printf("✏️ Updated order %d", ticket)
+
+	return r.saveToFile()
+}

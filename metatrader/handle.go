@@ -34,7 +34,7 @@ func Handle(conn net.Conn) {
 	}(conn)
 	client := NewMT5Client(conn)
 
-	ticker := time.NewTicker(1 * time.Hour)
+	ticker := time.NewTicker(15 * time.Minute)
 	defer ticker.Stop()
 
 	tickerSec := time.NewTicker(3 * time.Minute)
@@ -63,8 +63,8 @@ func Handle(conn net.Conn) {
 	tpPnlValue := getEnvFloat("TP_PNL", 20.0)
 	slPnlValue := getEnvFloat("SL_PNL", 2.0)
 
-	symbol := "BTCUSD"
-	timeframe := "PERIOD_H1"
+	symbol := os.Getenv("SYMBOL")
+	timeframe := os.Getenv("TIMEFRAME")
 	candlesCount := 500
 	slCount = 0
 
@@ -165,7 +165,7 @@ func Handle(conn net.Conn) {
 		case <-ticker.C:
 
 			fmt.Println("Requesting Candle")
-			time.Sleep(500 * time.Millisecond)
+			time.Sleep(300 * time.Millisecond)
 
 			requestCandles(*client, symbol, timeframe, candlesCount)
 
@@ -201,7 +201,7 @@ func Handle(conn net.Conn) {
 
 				fmt.Printf("Fetch COUNT %d candles \n", len(candles))
 
-				time.Sleep(500 * time.Millisecond)
+				time.Sleep(300 * time.Millisecond)
 				orderBalance := max(lastBalance, 700)
 				if true {
 					evaluateStrategy(symbol, candles, *client, ticketRepo, orderBalance, tpPnlValue, slPnlValue, pendingOrders)
@@ -284,6 +284,7 @@ func Handle(conn net.Conn) {
 					}
 
 					progressPercent := calculateTPProgress(order.EntryPrice, order.Tp, order.Price)
+					log.Printf("progress: %.2f%%", progressPercent)
 
 					telegramApiKey := os.Getenv("TELEGRAM_API_KEY")
 					telegramChatId := os.Getenv("TELEGRAM_RESULT_ID")
@@ -311,9 +312,9 @@ func Handle(conn net.Conn) {
 									order.Ticket, symbol, appName, riskFreeSl, order.Tp, "Risk Free")
 
 								telegramService.SendMessage(telegramChatId, text, "HTML")
-							}
 
-							riskFreeApplied[order.Ticket] = true
+								riskFreeApplied[order.Ticket] = true
+							}
 						}
 					}
 
@@ -336,9 +337,43 @@ func Handle(conn net.Conn) {
 									order.Ticket, symbol, appName, newSl, order.Tp, "Price at 30% of Tp")
 
 								telegramService.SendMessage(telegramChatId, text, "HTML")
-							}
 
-							twentyPercentApplied[order.Ticket] = true
+								twentyPercentApplied[order.Ticket] = true
+							}
+						}
+					}
+
+					if progressPercent > 70 {
+
+						newSl := CalculatePriceAtPercent(order.EntryPrice, order.Tp, 50)
+						newTp := order.ModifyTPByPercentage(5)
+
+						err = updateOrder(*client, order.Ticket, newSl, newTp)
+						if err != nil {
+							log.Printf("Error updating order: %v", err)
+						}
+
+						text := fmt.Sprintf(
+							"<b>ST Moved</b> \n"+
+								"🆔 Ticket ID: #%d \n"+
+								"🔣 Symbol: %s \n"+
+								"📱 App: %s\n"+
+								"📐 New SL: %.2f\n"+
+								"📐 New Tp: %.2f\n"+
+								"🗽 State: %s\n",
+							order.Ticket, symbol, appName, newSl, order.Tp, "Tp Increase")
+
+						log.Printf("telegram msg: %s", text)
+
+						telegramService.SendMessage(telegramChatId, text, "HTML")
+
+						err = ticketRepo.UpdateOrderPartial(order.Ticket, func(info *database.OrderInfo) {
+							info.RequestedTP = newTp
+							info.RequestedSL = newSl
+						})
+
+						if err != nil {
+							log.Printf("Error updating ticket %d: %v", order.Ticket, err)
 						}
 					}
 
@@ -1022,7 +1057,7 @@ func CalculatePriceAtPercent(entryPrice, tpPrice, percent float64) float64 {
 
 func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo *database.FileRepository, lastBalance, tpPnlValue, slPnlValue float64, pendingOrders map[string]database.OrderInfo) {
 
-	lastClosedCandle, isClosed := getLastClosedCandle(htf, "M5")
+	lastClosedCandle, isClosed := getLastClosedCandle(htf, "M15")
 
 	isOrderOpen := false
 	allTickets := repo.GetAllTickets()
@@ -1045,7 +1080,6 @@ func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo 
 		atr := getEnvFloat("ATR", 50)
 		sensitivity := getEnvFloat("SENSITIVITY", 10)
 		signal = strategy.CalculateSignal(htf, int(atr), int(sensitivity))
-		signal = indicators.BuySignal
 
 		if signal == indicators.SellSignal {
 			signalStr = "SELL"
@@ -1053,18 +1087,18 @@ func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo 
 			signalStr = "BUY"
 		}
 
-		//leverage := 10.0
+		leverage := getEnvFloat("LEVERAGE", 10)
 		//maxLots, maxVolumeUSD := CalculateMaxVolume(lastBalance, lastClosedCandle.Close, leverage, 100)
 
-		//lotRatio := int((lastBalance * 10) / lastClosedCandle.Close)
-		maxVolumeUSD := 180.0 * 5
-		maxLots := 0.01 * 5
+		lotRatio := int((lastBalance * leverage) / lastClosedCandle.Close)
+		//maxVolumeUSD := 180.0 * 5
+		maxLots := 0.01 * float64(lotRatio)
 
 		if signal != indicators.NoneSignal {
 
 			tpPrice, slPrice := strategy.CalculateOrderUtils(lastClosedCandle.Close, string(signal), tpPnlValue, slPnlValue)
 
-			pendingOrder := placeOrder(client, symbol, signalStr, maxLots, maxVolumeUSD, lastClosedCandle.Close, tpPrice, slPrice, tpPnlValue, slPnlValue)
+			pendingOrder := placeOrder(client, symbol, signalStr, maxLots, lastBalance, lastClosedCandle.Close, tpPrice, slPrice, tpPnlValue, slPnlValue)
 
 			key := fmt.Sprintf("%d_%s_%s", pendingOrder.PlacedAt.Unix(), symbol, signalStr)
 			pendingOrders[key] = pendingOrder

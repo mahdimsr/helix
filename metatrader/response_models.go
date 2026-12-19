@@ -149,3 +149,26 @@ func (order OrderResult) ParsComment() map[string]string {
 
 	return result
 }
+
+func (order *OrderResult) ModifyTPByPercentage(percentageIncrease float64) float64 {
+	if order.Tp == 0 {
+		return 0
+	}
+
+	percentage := percentageIncrease / 100 // تبدیل 10 به 0.10
+
+	comment := order.ParsComment()
+	side := comment["TYPE"]
+
+	var newTP float64
+
+	if side == "BUY" {
+		// BUY: TP بالاتر میره (سود بیشتر = فاصله بیشتر از Entry)
+		newTP = order.Tp * (1 + percentage)
+	} else if side == "SELL" {
+		// SELL: TP پایین‌تر میره (سود بیشتر = فاصله بیشتر از Entry در جهت منفی)
+		newTP = order.Tp * (1 - percentage)
+	}
+
+	return newTP
+}
