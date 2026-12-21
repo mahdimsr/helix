@@ -2,11 +2,13 @@
 
 string  Host       = "127.0.0.1";
 int     Port       = 8585;
-string  Symbol_    = SYMBOL_CURRENCY_BASE;
-input ENUM_TIMEFRAMES TF = PERIOD_M1;
+string  Symbol_    = _Symbol;
+input ENUM_TIMEFRAMES TF = PERIOD_M15;
 
 int      sock = INVALID_HANDLE;
 datetime lastBar = 0;
+
+#include "OrderShot.mqh"
 
 int OnInit()
 {
@@ -18,6 +20,7 @@ int OnInit()
 void OnDeinit(const int reason)
 {
    EventKillTimer();
+   CleanupShot();
    if(sock != INVALID_HANDLE) SocketClose(sock);
 }
 
@@ -40,6 +43,7 @@ void OnTimer()
 
    // چک کردن دستورات از Go
    HandleCommands(sock);
+   ProcessShot();
 
    datetime t[];
    if(CopyTime(Symbol_, TF, 0, 1, t) != 1) return;
@@ -52,7 +56,7 @@ void OnTimer()
 
    string msg = StringFormat(
       "{\"symbol\":\"%s\",\"time\":%I64d,\"open\":%.2f,\"high\":%.2f,\"low\":%.2f,\"close\":%.2f,\"volume\":%I64d}\n",
-      SYMBOL_CURRENCY_BASE, (long)r[0].time, r[0].open, r[0].high, r[0].low, r[0].close, (long)r[0].tick_volume);
+      Symbol_, (long)r[0].time, r[0].open, r[0].high, r[0].low, r[0].close, (long)r[0].tick_volume);
 
    if(!SendStr(msg)) { Reconnect(); return; }
 }
@@ -316,6 +320,8 @@ void SendOrderResult(string symbol, string side, double lot, double tp, double s
     );
 
     SendLargeString(envelope);
+    if(ok && (res.retcode == TRADE_RETCODE_DONE || res.retcode == TRADE_RETCODE_DONE_PARTIAL || res.retcode == TRADE_RETCODE_PLACED))
+       QueueShot(symbol, position_ticket, res.order, res.deal);
 }
 
 void UpdateOrderTpSl(string symbol, ulong ticket, double tp, double sl)
@@ -672,7 +678,7 @@ bool SendLargeString(string s)
       ArrayCopy(chunk, buf, 0, sent, toSend);
 
       int result = SocketSend(sock, chunk, toSend);
-      if(result < 0) return false;
+      if(result <= 0) return false;
 
       sent += result;
    }

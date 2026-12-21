@@ -125,6 +125,7 @@ func Handle(conn net.Conn) {
 	time.Sleep(50 * time.Millisecond)
 	inquiryOpenOrders(*client, ticketRepo)
 
+	var shot orderShotBuffer
 	lines := make(chan string)
 	readErr := make(chan error)
 	go func() {
@@ -185,6 +186,11 @@ func Handle(conn net.Conn) {
 
 			line = strings.TrimSpace(line)
 			if line == "" {
+				continue
+			}
+
+			if strings.HasPrefix(line, `{"type":"SHOT",`) {
+				shot.receive(line)
 				continue
 			}
 
