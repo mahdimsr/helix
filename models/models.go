@@ -74,6 +74,14 @@ func (candle *Candle) BodyPercentage() float64 {
 	return math.Abs((closePrice-openPrice)/openPrice) * 100
 }
 
+func (candle *Candle) BodyPercentageIsInRange(first, second float64) bool {
+
+	lowRange := math.Min(first, second)
+	highRange := math.Max(first, second)
+
+	return candle.BodyPercentage() > lowRange && candle.BodyPercentage() < highRange
+}
+
 func (candle *Candle) Shadow() float64 {
 	highPrice := candle.High
 	lowPrice := candle.Low
