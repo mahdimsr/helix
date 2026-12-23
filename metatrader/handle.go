@@ -1160,7 +1160,6 @@ func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo 
 		atr := getEnvFloat("ATR", 50)
 		sensitivity := getEnvFloat("SENSITIVITY", 10)
 		signal = strategy.CalculateSignal(htf, int(atr), int(sensitivity))
-		signal = indicators.BuySignal
 
 		if signal == indicators.SellSignal {
 			signalStr = "SELL"
