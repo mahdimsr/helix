@@ -141,10 +141,8 @@ func Handle(conn net.Conn) {
 	for {
 		select {
 		case <-tickerSec.C:
-			if ticketRepo.Count() > 0 {
-				time.Sleep(50 * time.Millisecond)
-				inquiryOpenOrders(*client, ticketRepo)
-			}
+			time.Sleep(50 * time.Millisecond)
+			inquiryOpenOrders(*client, ticketRepo)
 		case <-ticker1h.C:
 			gate.Refresh()
 			requestReport("1h", 10)
@@ -240,6 +238,12 @@ func Handle(conn net.Conn) {
 						orderResult.Ticket, matchedInfo.Side, matchedInfo.RequestedPrice)
 
 					matchedInfo.Ticket = orderResult.Ticket
+					matchedInfo.Ticket = orderResult.Ticket
+					matchedInfo.Status = database.OrderStatusOpen
+					matchedInfo.ExecutedPrice = orderResult.Price
+					matchedInfo.CloseProcessed = false
+					matchedInfo.CloseNotifiedAt = nil
+
 					err = ticketRepo.SaveOrder(*matchedInfo)
 					if err != nil {
 						log.Printf("❌ Save Order error for ticket %d: %v", matchedInfo.Ticket, err)
@@ -383,6 +387,33 @@ func Handle(conn net.Conn) {
 					}
 
 				case 2000:
+					localOrder, exists := ticketRepo.GetOrder(order.Ticket)
+
+					if !exists {
+						log.Printf(
+							"❌ Local order not found: %d",
+							order.Ticket,
+						)
+						continue
+					}
+
+					if localOrder.Status == database.OrderStatusClosed &&
+						localOrder.CloseProcessed &&
+						localOrder.CloseNotifiedAt != nil {
+
+						log.Printf(
+							"⏭️ Order already processed: %d",
+							order.Ticket,
+						)
+
+						continue
+					}
+
+					log.Printf(
+						"🔒 Position CLOSED: %d",
+						order.Ticket,
+					)
+
 					log.Printf("🔒 Position CLOSED. Close Price: %.5f | Info: %s", order.Price, order.Comment)
 
 					notionalUSD := order.Volume * 10 * order.EntryPrice
@@ -417,10 +448,6 @@ func Handle(conn net.Conn) {
 
 					telegramService := notification.NewTelegramService(telegramApiKey)
 
-					localSavedOrder, _ := ticketRepo.GetOrder(order.Ticket)
-
-					fmt.Printf("local order: %+v \n", localSavedOrder)
-
 					var orderResult string
 					var expectedClosePrice float64
 					var realClosePrice float64
@@ -428,15 +455,39 @@ func Handle(conn net.Conn) {
 					if profit > 0 {
 						log.Println("🎯 Closed by Take Profit!")
 						orderResult = "TP"
-						realClosePrice = order.Tp
-						expectedClosePrice = localSavedOrder.RequestedTP
+						expectedClosePrice = localOrder.RequestedTP
 						slCount = 0
 					} else {
 						log.Println("🛑 Closed by Stop Loss!")
 						orderResult = "SL"
-						realClosePrice = order.Sl
-						expectedClosePrice = localSavedOrder.RequestedSL
+						expectedClosePrice = localOrder.RequestedSL
 						slCount = slCount + 1
+					}
+
+					realClosePrice = order.ClosePrice
+					closedAt := time.Unix(int64(order.CloseTime), 0).UTC()
+					err = ticketRepo.UpdateOrderPartial(
+						order.Ticket,
+						func(info *database.OrderInfo) {
+
+							info.Status = database.OrderStatusClosed
+
+							info.ClosedAt = &closedAt
+							info.ClosePrice = realClosePrice
+							info.CloseReason = orderResult
+							info.Profit = profit
+						},
+					)
+
+					if err != nil {
+
+						log.Printf(
+							"❌ Failed to update closed order #%d: %v",
+							order.Ticket,
+							err,
+						)
+
+						continue
 					}
 
 					involvedVolume := (notionalUSD / order.Equity) * 100
@@ -460,6 +511,15 @@ func Handle(conn net.Conn) {
 					telegramService.SendMessage(telegramChatId, text, "HTML")
 
 					fmt.Printf("telegram msg: \n %s", text)
+					notifiedAt := time.Now().UTC()
+
+					err = ticketRepo.UpdateOrderPartial(
+						order.Ticket,
+						func(info *database.OrderInfo) {
+
+							info.CloseNotifiedAt = &notifiedAt
+						},
+					)
 
 					absSlValue := math.Abs(slPnlValue)
 					absProfit := math.Abs(profit)
@@ -490,11 +550,6 @@ func Handle(conn net.Conn) {
 
 				case 3000:
 					log.Println("❌ Ticket not found in history or active positions.")
-
-					err := ticketRepo.RemoveTicket(order.Ticket)
-					if err != nil {
-						fmt.Println("Remove Ticket error: ", err)
-					}
 				}
 			}
 
@@ -954,10 +1009,10 @@ func placeOrder(client MTClient, symbol string, signal string, lot, volume, pric
 		"💲 Price: %f\n"+
 		"🟢 Tp-Price: %f\n"+
 		"🔴 Sl-Price: %f\n"+
-		"📐 Config Tp/Sl: %d / %d \n"+
+		"📐 Config Tp/Sl: %f / %f \n"+
 		"💳 Volume (USD): %f \n"+
 		"⏲️ Time: %s\n",
-		sideDisplay, symbol, appName, "Market", price, tp, sl, int(tpPnl), int(slPnl), volume, time.Now().Format("2006-01-02 15:04"))
+		sideDisplay, symbol, appName, "Market", price, tp, sl, tpPnl, slPnl, volume, time.Now().Format("2006-01-02 15:04"))
 	telegramService.SendMessage(telegramChatId, text, "HTML")
 
 	return info
@@ -992,25 +1047,35 @@ func updateOrder(client MTClient, ticket int64, stopLoss float64, takeProfit flo
 	return nil
 }
 
-func inquiryOpenOrders(client MTClient, repo *database.FileRepository) {
+func inquiryOpenOrders(
+	client MTClient,
+	repo *database.FileRepository,
+) {
 
-	allTickets := repo.GetAllOrders()
+	orders := repo.GetOpenOrders()
 
-	if len(allTickets) > 0 {
+	for _, order := range orders {
 
-		for _, order := range allTickets {
+		if order.Ticket <= 0 {
+			continue
+		}
 
-			if order.Ticket > 0 {
+		cmd := fmt.Sprintf(
+			"INQUIRY|%d\n",
+			order.Ticket,
+		)
 
-				cmd := fmt.Sprintf("INQUIRY|%d\n", order.Ticket)
+		log.Printf(
+			"🔍 Inquiry Ticket=%d Symbol=%s",
+			order.Ticket,
+			order.Symbol,
+		)
 
-				fmt.Printf("sending CMD is: %s", cmd)
-
-				err := client.SendCommand(cmd)
-				if err != nil {
-					log.Println("Write error:", err)
-				}
-			}
+		if err := client.SendCommand(cmd); err != nil {
+			log.Printf(
+				"❌ Inquiry failed: %v",
+				err,
+			)
 		}
 	}
 }
