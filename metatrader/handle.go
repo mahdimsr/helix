@@ -1140,13 +1140,13 @@ func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo 
 	lastClosedCandle, isClosed := getLastClosedCandle(htf, "M15")
 
 	isOrderOpen := false
-	allTickets := repo.GetAllTickets()
+	allTickets := repo.GetAllOrders()
 
 	if len(allTickets) > 0 {
 
-		for _, ticket := range allTickets {
+		for _, localOrder := range allTickets {
 
-			if ticket > 0 {
+			if localOrder.Ticket > 0 && localOrder.Status != "CLOSED" {
 				isOrderOpen = true
 			}
 		}
