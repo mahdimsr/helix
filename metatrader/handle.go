@@ -1166,7 +1166,7 @@ func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo 
 
 		lotRatio := int((lastBalance * 10) / lastClosedCandle.Close)
 		maxVolumeUSD := lastClosedCandle.Close * float64(lotRatio)
-		maxLots := 0.1 * float64(lotRatio)
+		maxLots := 0.01 * float64(lotRatio)
 
 		tpPnl := tpPnlValue * float64(lotRatio)
 		slPnl := slPnlValue * float64(lotRatio)
