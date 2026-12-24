@@ -295,7 +295,7 @@ func Handle(conn net.Conn) {
 					progressPercent := calculateTPProgress(order.EntryPrice, order.Tp, order.Price)
 					log.Printf("progress: %.2f%%", progressPercent)
 
-					telegramApiKey := os.Getenv("TELEGRAM_API_KEY")
+					/*telegramApiKey := os.Getenv("TELEGRAM_API_KEY")
 					telegramChatId := os.Getenv("TELEGRAM_RESULT_ID")
 					appName := os.Getenv("APP_NAME")
 					telegramService := notification.NewTelegramService(telegramApiKey)
@@ -384,7 +384,7 @@ func Handle(conn net.Conn) {
 						if err != nil {
 							log.Printf("Error updating ticket %d: %v", order.Ticket, err)
 						}
-					}
+					}*/
 
 				case 2000:
 					localOrder, exists := ticketRepo.GetOrder(order.Ticket)
