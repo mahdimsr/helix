@@ -14,6 +14,14 @@ type FileRepository struct {
 	mu       sync.RWMutex
 }
 
+type OrderStatus string
+
+const (
+	OrderStatusOpen    OrderStatus = "OPEN"
+	OrderStatusClosed  OrderStatus = "CLOSED"
+	OrderStatusUnknown OrderStatus = "UNKNOWN"
+)
+
 type OrderInfo struct {
 	Ticket          int64     `json:"ticket"`
 	Symbol          string    `json:"symbol"`
@@ -26,6 +34,15 @@ type OrderInfo struct {
 	TPPnl           float64   `json:"tp_pnl"`
 	SLPnl           float64   `json:"sl_pnl"`
 	PlacedAt        time.Time `json:"placed_at"`
+	// Order lifecycle
+	Status          OrderStatus `json:"status"`
+	ExecutedPrice   float64     `json:"executed_price"`
+	ClosedAt        *time.Time  `json:"closed_at,omitempty"`
+	ClosePrice      float64     `json:"close_price"`
+	CloseReason     string      `json:"close_reason"`
+	Profit          float64     `json:"profit"`
+	CloseProcessed  bool        `json:"close_processed"`
+	CloseNotifiedAt *time.Time  `json:"close_notified_at,omitempty"`
 }
 
 func NewFileRepository(filePath string) (*FileRepository, error) {
@@ -173,4 +190,39 @@ func (r *FileRepository) saveToFile() error {
 		return err
 	}
 	return os.WriteFile(r.filePath, data, 0644)
+}
+
+func (r *FileRepository) UpdateOrderPartial(ticket int64, updateFn func(*OrderInfo)) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	order, exists := r.orders[ticket]
+	if !exists {
+		log.Printf("❌ Ticket %d not found for update", ticket)
+		return nil
+	}
+
+	// تابع رو روی order اعمال کن
+	updateFn(&order)
+
+	r.orders[ticket] = order
+	log.Printf("✏️ Updated order %d", ticket)
+
+	return r.saveToFile()
+}
+
+func (r *FileRepository) GetOpenOrders() []OrderInfo {
+
+	orders := r.GetAllOrders()
+
+	result := make([]OrderInfo, 0)
+
+	for _, order := range orders {
+
+		if order.Status == OrderStatusOpen {
+			result = append(result, order)
+		}
+	}
+
+	return result
 }

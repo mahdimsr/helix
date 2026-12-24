@@ -2,11 +2,13 @@
 
 string  Host       = "127.0.0.1";
 int     Port       = 8585;
-string  Symbol_    = SYMBOL_CURRENCY_BASE;
-input ENUM_TIMEFRAMES TF = PERIOD_M1;
+string  Symbol_    = _Symbol;
+input ENUM_TIMEFRAMES TF = PERIOD_M15;
 
 int      sock = INVALID_HANDLE;
 datetime lastBar = 0;
+
+#include "OrderShot.mqh"
 
 int OnInit()
 {
@@ -18,6 +20,7 @@ int OnInit()
 void OnDeinit(const int reason)
 {
    EventKillTimer();
+   CleanupShot();
    if(sock != INVALID_HANDLE) SocketClose(sock);
 }
 
@@ -40,6 +43,7 @@ void OnTimer()
 
    // چک کردن دستورات از Go
    HandleCommands(sock);
+   ProcessShot();
 
    datetime t[];
    if(CopyTime(Symbol_, TF, 0, 1, t) != 1) return;
@@ -52,7 +56,7 @@ void OnTimer()
 
    string msg = StringFormat(
       "{\"symbol\":\"%s\",\"time\":%I64d,\"open\":%.2f,\"high\":%.2f,\"low\":%.2f,\"close\":%.2f,\"volume\":%I64d}\n",
-      SYMBOL_CURRENCY_BASE, (long)r[0].time, r[0].open, r[0].high, r[0].low, r[0].close, (long)r[0].tick_volume);
+      Symbol_, (long)r[0].time, r[0].open, r[0].high, r[0].low, r[0].close, (long)r[0].tick_volume);
 
    if(!SendStr(msg)) { Reconnect(); return; }
 }
@@ -140,7 +144,7 @@ void HandleCommands(int socket)
          double tp = StringToDouble(parts[4]);
          double sl = StringToDouble(parts[5]);
          
-         SendOrderResult(symbol, side, lot, tp, sl);
+         SendOrderResult(symbol, side, lot, tp, sl, n>6 ? parts[6] : "");
       }
       else if(command == "UPDATE_ORDER")
       {
@@ -156,22 +160,22 @@ void HandleCommands(int socket)
          
          if(!PositionSelectByTicket(ticket))
          {
-            SendStr("{\"type\":\"UPDATE_ORDER\",\"data\":{\"success\":false,\"ticket\":" + IntegerToString(ticket) + ",\"comment\":\"Position not found\"}}\n");
+            SendStr("{\"type\":\"UPDATE_ORDER\",\"data\":{" + OrderFields("","",0,n>4 ? parts[4] : "") + "\"success\":false,\"ticket\":" + IntegerToString(ticket) + ",\"comment\":\"Position not found\"}}\n");
             continue;
          }
          
          string symbol = PositionGetString(POSITION_SYMBOL);
-         UpdateOrderTpSl(symbol, ticket, new_tp, new_sl);
+         UpdateOrderTpSl(symbol, ticket, new_tp, new_sl,n>4 ? parts[4] : "");
       }
       else if(command == "INQUIRY" && n >= 2)
       {
          ulong ticket = StringToInteger(parts[1]);
-         HandleInquiry(ticket);
+         HandleInquiry(ticket,n>2 ? parts[2] : "");
       }
       else if(command == "CLOSE_ORDER" && n >= 2)
       {
          ulong ticket = StringToInteger(parts[1]);
-         ClosePositionByTicket(ticket);
+         ClosePositionByTicket(ticket,n>2 ? parts[2] : "");
       } else if(command == "GET_HISTORY" && n >= 2)
       {
          int count = (int)StringToInteger(parts[1]);
@@ -257,7 +261,17 @@ string GetCandlesJSON(string symbol, ENUM_TIMEFRAMES tf, int count)
    return json;
 }
 
-void SendOrderResult(string symbol, string side, double lot, double tp, double sl)
+string OrderFields(string sym,string side,double lot,string rid)
+{
+   return StringFormat("\"symbol\":\"%s\",\"side\":\"%s\",\"lot\":%.8f,\"requestID\":\"%s\",",CleanJsonString(sym),CleanJsonString(side),lot,CleanJsonString(rid));
+}
+
+string SelectedSide()
+{
+   return PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY ? "BUY" : "SELL";
+}
+
+void SendOrderResult(string symbol, string side, double lot, double tp, double sl,string rid)
 {
     MqlTradeRequest req;
     MqlTradeResult  res;
@@ -305,20 +319,23 @@ void SendOrderResult(string symbol, string side, double lot, double tp, double s
       " tp=", tp, " sl=", sl);
     
     string envelope = StringFormat(
-      "{\"type\":\"ORDER\",\"data\":{\"success\":%s,\"ticket\":%I64d,\"retcode\":%d,\"price\":%.5f,\"tp\":%.5f,\"sl\":%.5f,\"comment\":\"%s\"}} \n",
+      "{\"type\":\"ORDER\",\"data\":{%s\"success\":%s,\"ticket\":%I64u,\"retcode\":%d,\"price\":%.5f,\"tp\":%.5f,\"sl\":%.5f,\"comment\":\"%s\"}} \n",
+      OrderFields(symbol,side,lot,rid),
       ok ? "true" : "false",
       position_ticket,
       res.retcode,
       res.price,
       req.tp,
       req.sl,
-      res.comment
+      CleanJsonString(res.comment)
     );
 
     SendLargeString(envelope);
+    if(ok && (res.retcode == TRADE_RETCODE_DONE || res.retcode == TRADE_RETCODE_DONE_PARTIAL || res.retcode == TRADE_RETCODE_PLACED))
+       QueueShot(symbol, position_ticket, res.order, res.deal);
 }
 
-void UpdateOrderTpSl(string symbol, ulong ticket, double tp, double sl)
+void UpdateOrderTpSl(string symbol, ulong ticket, double tp, double sl,string rid)
 {
     MqlTradeRequest req = {};
     MqlTradeResult res = {};
@@ -334,22 +351,24 @@ void UpdateOrderTpSl(string symbol, ulong ticket, double tp, double sl)
     Print("update order result is: " + ok + "\n");
     
     string envelope = StringFormat(
-      "{\"type\":\"UPDATE_ORDER\",\"data\":{\"success\":%s,\"ticket\":%I64d,\"retcode\":%d,\"price\":%.5f,\"tp\":%.5f,\"sl\":%.5f,\"comment\":\"%s\"}} \n",
+      "{\"type\":\"UPDATE_ORDER\",\"data\":{%s\"success\":%s,\"ticket\":%I64u,\"retcode\":%d,\"price\":%.5f,\"tp\":%.5f,\"sl\":%.5f,\"comment\":\"%s\"}} \n",
+      OrderFields(symbol,SelectedSide(),PositionGetDouble(POSITION_VOLUME),rid),
       ok ? "true" : "false",
-      res.deal > 0 ? res.deal : res.order,
+      ticket,
       res.retcode,
       res.price,
       req.tp,
       req.sl,
-      res.comment
+      CleanJsonString(res.comment)
     );
 
     SendLargeString(envelope);
 }
 
 
-void HandleInquiry(ulong ticket)
+void HandleInquiry(ulong ticket,string rid)
 {
+    string symInfo="",sideInfo="";
     bool found = false;
     int status_code = 3000; // 3000 = NOT_FOUND
     double current_price = 0;
@@ -378,6 +397,8 @@ void HandleInquiry(ulong ticket)
     if(PositionSelectByTicket(ticket))
     {
         found = true;
+        symInfo=PositionGetString(POSITION_SYMBOL);
+        sideInfo=SelectedSide();
         status_code = 1000; // 1000 = OPEN
         current_price = PositionGetDouble(POSITION_PRICE_CURRENT);
         tp = PositionGetDouble(POSITION_TP);
@@ -438,6 +459,7 @@ void HandleInquiry(ulong ticket)
                 spread_points = (double)SymbolInfoInteger(symbol, SYMBOL_SPREAD);
                 spread_price  = SymbolInfoDouble(symbol, SYMBOL_ASK) - SymbolInfoDouble(symbol, SYMBOL_BID);
                 
+                symInfo=symbol;
                 ENUM_DEAL_TYPE dealType = (ENUM_DEAL_TYPE)HistoryDealGetInteger(dealTicket, DEAL_TYPE);
                 ENUM_DEAL_ENTRY dealEntry = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(dealTicket, DEAL_ENTRY);
                 
@@ -473,6 +495,7 @@ void HandleInquiry(ulong ticket)
                     if((ulong)HistoryDealGetInteger(t, DEAL_POSITION_ID) == ticket &&
                        HistoryDealGetInteger(t, DEAL_ENTRY) == DEAL_ENTRY_IN)
                     {
+                        sideInfo=HistoryDealGetInteger(t,DEAL_TYPE)==DEAL_TYPE_BUY ? "BUY" : "SELL";
                         fill_price  = HistoryDealGetDouble(t, DEAL_PRICE);
                         fill_time   = (long)HistoryDealGetInteger(t, DEAL_TIME) - offsetSec;
                         entry_price = fill_price;
@@ -498,7 +521,11 @@ void HandleInquiry(ulong ticket)
                 sl = HistoryOrderGetDouble(ticket, ORDER_SL);
                 
                 string symbol = HistoryOrderGetString(ticket, ORDER_SYMBOL);
-                double volume = HistoryOrderGetDouble(ticket, ORDER_VOLUME_INITIAL);
+                symInfo=symbol;
+                string kind=EnumToString((ENUM_ORDER_TYPE)HistoryOrderGetInteger(ticket,ORDER_TYPE));
+                if(StringFind(kind,"ORDER_TYPE_BUY")==0) sideInfo="BUY";
+                if(StringFind(kind,"ORDER_TYPE_SELL")==0) sideInfo="SELL";
+                volume = HistoryOrderGetDouble(ticket, ORDER_VOLUME_INITIAL);
                 string order_comment = HistoryOrderGetString(ticket, ORDER_COMMENT);
                 
                 ENUM_ORDER_STATE state = (ENUM_ORDER_STATE)HistoryOrderGetInteger(ticket, ORDER_STATE);
@@ -518,7 +545,7 @@ void HandleInquiry(ulong ticket)
 
     // ساخت JSON نهایی
     string json = StringFormat(
-        "{\"type\":\"INQUIRY\",\"data\":{" +
+        "{\"type\":\"INQUIRY\",\"data\":{%s" +
         "\"success\":%s," +
         "\"retcode\":%d," +
         "\"price\":%.5f," +
@@ -539,6 +566,7 @@ void HandleInquiry(ulong ticket)
         
         "\"comment\":\"%s\"" +
         "}}\n",
+        OrderFields(symInfo,sideInfo,volume,rid),
         found ? "true" : "false",
         status_code,
         current_price,
@@ -563,13 +591,13 @@ void HandleInquiry(ulong ticket)
     SendLargeString(json);
 }
 
-void ClosePositionByTicket(ulong ticket)
+void ClosePositionByTicket(ulong ticket,string rid)
 {
     if(!PositionSelectByTicket(ticket))
     {
         string errorMsg = StringFormat(
-            "{\"type\":\"CLOSE_ORDER\",\"data\":{\"success\":false,\"ticket\":%I64u,\"comment\":\"Position not found\"}}\n",
-            ticket
+            "{\"type\":\"CLOSE_ORDER\",\"data\":{%s\"success\":false,\"ticket\":%I64u,\"comment\":\"Position not found\"}}\n",
+            OrderFields("","",0,rid),ticket
         );
         SendLargeString(errorMsg);
         return;
@@ -612,7 +640,8 @@ void ClosePositionByTicket(ulong ticket)
           " comment=", res.comment);
 
     string envelope = StringFormat(
-        "{\"type\":\"CLOSE_ORDER\",\"data\":{\"success\":%s,\"ticket\":%I64u,\"retcode\":%d,\"price\":%.5f,\"comment\":\"%s\"}}\n",
+        "{\"type\":\"CLOSE_ORDER\",\"data\":{%s\"success\":%s,\"ticket\":%I64u,\"retcode\":%d,\"price\":%.5f,\"comment\":\"%s\"}}\n",
+        OrderFields(req.symbol,posType==POSITION_TYPE_BUY ? "BUY" : "SELL",req.volume,rid),
         ok ? "true" : "false",
         ticket,
         res.retcode,
@@ -672,7 +701,7 @@ bool SendLargeString(string s)
       ArrayCopy(chunk, buf, 0, sent, toSend);
 
       int result = SocketSend(sock, chunk, toSend);
-      if(result < 0) return false;
+      if(result <= 0) return false;
 
       sent += result;
    }
@@ -784,6 +813,7 @@ string GetLastClosedDealsJSON(int maxCount)
             "\"ticket\":%I64u," +
             "\"symbol\":\"%s\"," +
             "\"type\":\"%s\"," +
+            "\"side\":\"%s\",\"lot\":%.8f," +
             "\"volume\":%.2f," +
             "\"open_price\":%.5f," +
             "\"close_price\":%.5f," +
@@ -798,8 +828,9 @@ string GetLastClosedDealsJSON(int maxCount)
             "\"comment\":\"%s\"" +
             "}",
             positionId,
-            symbol,
+            CleanJsonString(symbol),
             typeStr,
+            typeStr,volume,
             volume,
             openPrice,
             closePrice,

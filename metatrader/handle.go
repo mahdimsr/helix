@@ -34,7 +34,7 @@ func Handle(conn net.Conn) {
 	}(conn)
 	client := NewMT5Client(conn)
 
-	ticker := time.NewTicker(1 * time.Hour)
+	ticker := time.NewTicker(15 * time.Minute)
 	defer ticker.Stop()
 
 	tickerSec := time.NewTicker(3 * time.Minute)
@@ -63,8 +63,8 @@ func Handle(conn net.Conn) {
 	tpPnlValue := getEnvFloat("TP_PNL", 20.0)
 	slPnlValue := getEnvFloat("SL_PNL", 2.0)
 
-	symbol := "XAUUSD.ecn"
-	timeframe := "PERIOD_H1"
+	symbol := os.Getenv("SYMBOL")
+	timeframe := os.Getenv("TIMEFRAME")
 	candlesCount := 500
 	slCount = 0
 
@@ -125,6 +125,7 @@ func Handle(conn net.Conn) {
 	time.Sleep(50 * time.Millisecond)
 	inquiryOpenOrders(*client, ticketRepo)
 
+	var shot orderShotBuffer
 	lines := make(chan string)
 	readErr := make(chan error)
 	go func() {
@@ -141,10 +142,8 @@ func Handle(conn net.Conn) {
 	for {
 		select {
 		case <-tickerSec.C:
-			if ticketRepo.Count() > 0 {
-				time.Sleep(50 * time.Millisecond)
-				inquiryOpenOrders(*client, ticketRepo)
-			}
+			time.Sleep(50 * time.Millisecond)
+			inquiryOpenOrders(*client, ticketRepo)
 		case <-ticker1h.C:
 			gate.Refresh()
 			requestReport("1h", 10)
@@ -165,7 +164,7 @@ func Handle(conn net.Conn) {
 		case <-ticker.C:
 
 			fmt.Println("Requesting Candle")
-			time.Sleep(500 * time.Millisecond)
+			time.Sleep(300 * time.Millisecond)
 
 			requestCandles(*client, symbol, timeframe, candlesCount)
 
@@ -188,6 +187,11 @@ func Handle(conn net.Conn) {
 				continue
 			}
 
+			if strings.HasPrefix(line, `{"type":"SHOT",`) {
+				shot.receive(line)
+				continue
+			}
+
 			var result SocketResult
 			if err := json.Unmarshal([]byte(line), &result); err != nil {
 				log.Println("JSON parse error:", err)
@@ -201,7 +205,7 @@ func Handle(conn net.Conn) {
 
 				fmt.Printf("Fetch COUNT %d candles \n", len(candles))
 
-				time.Sleep(500 * time.Millisecond)
+				time.Sleep(300 * time.Millisecond)
 				orderBalance := max(lastBalance, 700)
 				if true {
 					evaluateStrategy(symbol, candles, *client, ticketRepo, orderBalance, tpPnlValue, slPnlValue, pendingOrders)
@@ -235,6 +239,12 @@ func Handle(conn net.Conn) {
 						orderResult.Ticket, matchedInfo.Side, matchedInfo.RequestedPrice)
 
 					matchedInfo.Ticket = orderResult.Ticket
+					matchedInfo.Ticket = orderResult.Ticket
+					matchedInfo.Status = database.OrderStatusOpen
+					matchedInfo.ExecutedPrice = orderResult.Price
+					matchedInfo.CloseProcessed = false
+					matchedInfo.CloseNotifiedAt = nil
+
 					err = ticketRepo.SaveOrder(*matchedInfo)
 					if err != nil {
 						log.Printf("❌ Save Order error for ticket %d: %v", matchedInfo.Ticket, err)
@@ -269,41 +279,56 @@ func Handle(conn net.Conn) {
 						lastSpread[order.Ticket] = order.SpreadPoints
 					}
 
-					//buffer := 8.0
-					//isBuy := order.Side == "BUY"
-					//progressPercent := calculateTPProgress(order.EntryPrice, order.Tp, order.Price)
+					//comment := order.ParsComment()
 
-					comment := order.ParsComment()
-
-					profitString := comment["PRF"]
-					profitFloat, _ := strconv.ParseFloat(strings.TrimSpace(profitString), 64)
+					//profitString := comment["PRF"]
+					//profitFloat, _ := strconv.ParseFloat(strings.TrimSpace(profitString), 64)
 
 					// by pnl
 					/*if profitFloat > 7 {
 						closeOrder(*client, order.Ticket)
 					}*/
 
-					if profitFloat < -(slPnlValue * 0.9) {
+					/*if profitFloat < -(slPnlValue * 0.9) {
 						closeOrder(*client, order.Ticket)
-					}
+					}*/
+
+					progressPercent := calculateTPProgress(order.EntryPrice, order.Tp, order.Price)
+					log.Printf("progress: %.2f%%", progressPercent)
+
+					telegramApiKey := os.Getenv("TELEGRAM_API_KEY")
+					telegramChatId := os.Getenv("TELEGRAM_RESULT_ID")
+					appName := os.Getenv("APP_NAME")
+					telegramService := notification.NewTelegramService(telegramApiKey)
 
 					// by percentage
-					/*if progressPercent >= 20 {
-						riskFreeSl := riskFree(order, 0.3)
+					riskFreeSl := riskFree(order, 0.3)
+					if isInRange(progressPercent, 10, 20) {
+						log.Printf("Risk free price: %.2f", riskFreeSl)
 
 						_, ok := riskFreeApplied[order.Ticket]
 
 						if !ok {
 							err = updateOrder(*client, order.Ticket, riskFreeSl, order.Tp)
 							if err != nil {
-								// notify
-							}
+								text := fmt.Sprintf(
+									"<b>ST Moved</b> \n"+
+										"🆔 Ticket ID: #%d \n"+
+										"🔣 Symbol: %s \n"+
+										"📱 App: %s\n"+
+										"📐 New SL: %.2f"+
+										"📐 New Tp: %.2f"+
+										"🗽 State: %s",
+									order.Ticket, symbol, appName, riskFreeSl, order.Tp, "Risk Free")
 
-							riskFreeApplied[order.Ticket] = true
+								telegramService.SendMessage(telegramChatId, text, "HTML")
+
+								riskFreeApplied[order.Ticket] = true
+							}
 						}
 					}
 
-					if progressPercent >= 45 {
+					if isInRange(progressPercent, 30, 40) {
 
 						newSl := CalculatePriceAtPercent(order.EntryPrice, order.Tp, 20)
 						_, twentyPercentExists := twentyPercentApplied[order.Ticket]
@@ -311,14 +336,85 @@ func Handle(conn net.Conn) {
 
 							err = updateOrder(*client, order.Ticket, newSl, order.Tp)
 							if err != nil {
-								// notify
-							}
+								text := fmt.Sprintf(
+									"<b>ST Moved</b> \n"+
+										"🆔 Ticket ID: #%d \n"+
+										"🔣 Symbol: %s \n"+
+										"📱 App: %s\n"+
+										"📐 New SL: %.2f"+
+										"📐 New Tp: %.2f"+
+										"🗽 State: %s",
+									order.Ticket, symbol, appName, newSl, order.Tp, "Price at 30% of Tp")
 
-							twentyPercentApplied[order.Ticket] = true
+								telegramService.SendMessage(telegramChatId, text, "HTML")
+
+								twentyPercentApplied[order.Ticket] = true
+							}
 						}
-					}*/
+					}
+
+					if progressPercent > 70 {
+
+						newSl := CalculatePriceAtPercent(order.EntryPrice, order.Tp, 50)
+						newTp := order.ModifyTPByPercentage(5)
+
+						err = updateOrder(*client, order.Ticket, newSl, newTp)
+						if err != nil {
+							log.Printf("Error updating order: %v", err)
+						}
+
+						text := fmt.Sprintf(
+							"<b>ST Moved</b> \n"+
+								"🆔 Ticket ID: #%d \n"+
+								"🔣 Symbol: %s \n"+
+								"📱 App: %s\n"+
+								"📐 New SL: %.2f\n"+
+								"📐 New Tp: %.2f\n"+
+								"🗽 State: %s\n",
+							order.Ticket, symbol, appName, newSl, order.Tp, "Tp Increase")
+
+						log.Printf("telegram msg: %s", text)
+
+						telegramService.SendMessage(telegramChatId, text, "HTML")
+
+						err = ticketRepo.UpdateOrderPartial(order.Ticket, func(info *database.OrderInfo) {
+							info.RequestedTP = newTp
+							info.RequestedSL = newSl
+						})
+
+						if err != nil {
+							log.Printf("Error updating ticket %d: %v", order.Ticket, err)
+						}
+					}
 
 				case 2000:
+					localOrder, exists := ticketRepo.GetOrder(order.Ticket)
+
+					if !exists {
+						log.Printf(
+							"❌ Local order not found: %d",
+							order.Ticket,
+						)
+						continue
+					}
+
+					if localOrder.Status == database.OrderStatusClosed &&
+						localOrder.CloseProcessed &&
+						localOrder.CloseNotifiedAt != nil {
+
+						log.Printf(
+							"⏭️ Order already processed: %d",
+							order.Ticket,
+						)
+
+						continue
+					}
+
+					log.Printf(
+						"🔒 Position CLOSED: %d",
+						order.Ticket,
+					)
+
 					log.Printf("🔒 Position CLOSED. Close Price: %.5f | Info: %s", order.Price, order.Comment)
 
 					notionalUSD := order.Volume * 10 * order.EntryPrice
@@ -353,10 +449,6 @@ func Handle(conn net.Conn) {
 
 					telegramService := notification.NewTelegramService(telegramApiKey)
 
-					localSavedOrder, _ := ticketRepo.GetOrder(order.Ticket)
-
-					fmt.Printf("local order: %+v \n", localSavedOrder)
-
 					var orderResult string
 					var expectedClosePrice float64
 					var realClosePrice float64
@@ -364,15 +456,39 @@ func Handle(conn net.Conn) {
 					if profit > 0 {
 						log.Println("🎯 Closed by Take Profit!")
 						orderResult = "TP"
-						realClosePrice = order.Tp
-						expectedClosePrice = localSavedOrder.RequestedTP
+						expectedClosePrice = localOrder.RequestedTP
 						slCount = 0
 					} else {
 						log.Println("🛑 Closed by Stop Loss!")
 						orderResult = "SL"
-						realClosePrice = order.Sl
-						expectedClosePrice = localSavedOrder.RequestedSL
+						expectedClosePrice = localOrder.RequestedSL
 						slCount = slCount + 1
+					}
+
+					realClosePrice = order.ClosePrice
+					closedAt := time.Unix(int64(order.CloseTime), 0).UTC()
+					err = ticketRepo.UpdateOrderPartial(
+						order.Ticket,
+						func(info *database.OrderInfo) {
+
+							info.Status = database.OrderStatusClosed
+
+							info.ClosedAt = &closedAt
+							info.ClosePrice = realClosePrice
+							info.CloseReason = orderResult
+							info.Profit = profit
+						},
+					)
+
+					if err != nil {
+
+						log.Printf(
+							"❌ Failed to update closed order #%d: %v",
+							order.Ticket,
+							err,
+						)
+
+						continue
 					}
 
 					involvedVolume := (notionalUSD / order.Equity) * 100
@@ -396,6 +512,15 @@ func Handle(conn net.Conn) {
 					telegramService.SendMessage(telegramChatId, text, "HTML")
 
 					fmt.Printf("telegram msg: \n %s", text)
+					notifiedAt := time.Now().UTC()
+
+					err = ticketRepo.UpdateOrderPartial(
+						order.Ticket,
+						func(info *database.OrderInfo) {
+
+							info.CloseNotifiedAt = &notifiedAt
+						},
+					)
 
 					absSlValue := math.Abs(slPnlValue)
 					absProfit := math.Abs(profit)
@@ -426,11 +551,6 @@ func Handle(conn net.Conn) {
 
 				case 3000:
 					log.Println("❌ Ticket not found in history or active positions.")
-
-					err := ticketRepo.RemoveTicket(order.Ticket)
-					if err != nil {
-						fmt.Println("Remove Ticket error: ", err)
-					}
 				}
 			}
 
@@ -564,10 +684,17 @@ func Handle(conn net.Conn) {
 				livetrades := make([]walking.WalkForwardTrade, 0, len(trades))
 				rabbitTrades := make([]notification.HistoryTrade, 0, len(trades))
 
-				oneHoursBefore := time.Now().Add(-3 * time.Hour).Unix()
+				threeHoursBefore := time.Now().Add(-3 * time.Hour).Unix()
+
+				atr := getEnvFloat("ATR", 0)
+				sens := getEnvFloat("SENSITIVITY", 0)
+				tp := getEnvFloat("TP_PNL", 0)
+				sl := getEnvFloat("SL_PNL", 0)
+				metaInfo := os.Getenv("META_INFO")
+
 				for _, t := range trades {
 
-					if t.OpenTime < oneHoursBefore {
+					if t.CloseTime < threeHoursBefore {
 						continue
 					}
 
@@ -594,6 +721,8 @@ func Handle(conn net.Conn) {
 						Profit:     t.Profit,
 						Balance:    t.Balance,
 						Volume:     t.Volume,
+						Symbol:     symbol,
+						Comment:    fmt.Sprintf("ATR:%d|SENS:%d|TP:%.2f|SL:%.2f|ID:%d|Account:%s", int(atr), int(sens), tp, sl, t.Ticket, metaInfo),
 					})
 				}
 
@@ -881,10 +1010,10 @@ func placeOrder(client MTClient, symbol string, signal string, lot, volume, pric
 		"💲 Price: %f\n"+
 		"🟢 Tp-Price: %f\n"+
 		"🔴 Sl-Price: %f\n"+
-		"📐 Config Tp/Sl: %d / %d \n"+
+		"📐 Config Tp/Sl: %f / %f \n"+
 		"💳 Volume (USD): %f \n"+
 		"⏲️ Time: %s\n",
-		sideDisplay, symbol, appName, "Market", price, tp, sl, int(tpPnl), int(slPnl), volume, time.Now().Format("2006-01-02 15:04"))
+		sideDisplay, symbol, appName, "Market", price, tp, sl, tpPnl, slPnl, volume, time.Now().Format("2006-01-02 15:04"))
 	telegramService.SendMessage(telegramChatId, text, "HTML")
 
 	return info
@@ -919,25 +1048,35 @@ func updateOrder(client MTClient, ticket int64, stopLoss float64, takeProfit flo
 	return nil
 }
 
-func inquiryOpenOrders(client MTClient, repo *database.FileRepository) {
+func inquiryOpenOrders(
+	client MTClient,
+	repo *database.FileRepository,
+) {
 
-	allTickets := repo.GetAllOrders()
+	orders := repo.GetOpenOrders()
 
-	if len(allTickets) > 0 {
+	for _, order := range orders {
 
-		for _, order := range allTickets {
+		if order.Ticket <= 0 {
+			continue
+		}
 
-			if order.Ticket > 0 {
+		cmd := fmt.Sprintf(
+			"INQUIRY|%d\n",
+			order.Ticket,
+		)
 
-				cmd := fmt.Sprintf("INQUIRY|%d\n", order.Ticket)
+		log.Printf(
+			"🔍 Inquiry Ticket=%d Symbol=%s",
+			order.Ticket,
+			order.Symbol,
+		)
 
-				fmt.Printf("sending CMD is: %s", cmd)
-
-				err := client.SendCommand(cmd)
-				if err != nil {
-					log.Println("Write error:", err)
-				}
-			}
+		if err := client.SendCommand(cmd); err != nil {
+			log.Printf(
+				"❌ Inquiry failed: %v",
+				err,
+			)
 		}
 	}
 }
@@ -998,16 +1137,16 @@ func CalculatePriceAtPercent(entryPrice, tpPrice, percent float64) float64 {
 
 func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo *database.FileRepository, lastBalance, tpPnlValue, slPnlValue float64, pendingOrders map[string]database.OrderInfo) {
 
-	lastClosedCandle, isClosed := getLastClosedCandle(htf, "M5")
+	lastClosedCandle, isClosed := getLastClosedCandle(htf, "M15")
 
 	isOrderOpen := false
-	allTickets := repo.GetAllTickets()
+	allTickets := repo.GetAllOrders()
 
 	if len(allTickets) > 0 {
 
-		for _, ticket := range allTickets {
+		for _, localOrder := range allTickets {
 
-			if ticket > 0 {
+			if localOrder.Ticket > 0 && localOrder.Status != "CLOSED" {
 				isOrderOpen = true
 			}
 		}
@@ -1028,18 +1167,18 @@ func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo 
 			signalStr = "BUY"
 		}
 
-		//leverage := 10.0
+		leverage := getEnvFloat("LEVERAGE", 10)
 		//maxLots, maxVolumeUSD := CalculateMaxVolume(lastBalance, lastClosedCandle.Close, leverage, 100)
 
-		//lotRatio := int((lastBalance * 10) / lastClosedCandle.Close)
-		maxVolumeUSD := 180.0 * 5
-		maxLots := 0.01 * 5
+		lotRatio := int((lastBalance * leverage) / lastClosedCandle.Close)
+		//maxVolumeUSD := 180.0 * 5
+		maxLots := 0.01 * float64(lotRatio)
 
 		if signal != indicators.NoneSignal {
 
 			tpPrice, slPrice := strategy.CalculateOrderUtils(lastClosedCandle.Close, string(signal), tpPnlValue, slPnlValue)
 
-			pendingOrder := placeOrder(client, symbol, signalStr, maxLots, maxVolumeUSD, lastClosedCandle.Close, tpPrice, slPrice, tpPnlValue, slPnlValue)
+			pendingOrder := placeOrder(client, symbol, signalStr, maxLots, lastBalance, lastClosedCandle.Close, tpPrice, slPrice, tpPnlValue, slPnlValue)
 
 			key := fmt.Sprintf("%d_%s_%s", pendingOrder.PlacedAt.Unix(), symbol, signalStr)
 			pendingOrders[key] = pendingOrder
@@ -1141,4 +1280,12 @@ func getEnvFloat(key string, def float64) float64 {
 		log.Fatalf("%s is invalid (%q): %v", key, raw, err)
 	}
 	return v
+}
+
+// isInRange بررسی می‌کند که آیا مقدار value بین دو مقدار min و max قرار دارد یا نه.
+// ترتیب min و max اهمیتی ندارد و بازه به صورت شامل مرزها (inclusive) در نظر گرفته می‌شود.
+func isInRange(value, bound1, bound2 float64) bool {
+	lower := math.Min(bound1, bound2)
+	upper := math.Max(bound1, bound2)
+	return value >= lower && value <= upper
 }
