@@ -64,7 +64,7 @@ func Handle(conn net.Conn) {
 
 	symbol := os.Getenv("SYMBOL")
 	timeframe := os.Getenv("TIMEFRAME")
-	candlesCount := 500
+	candlesCount := 3
 	slCount = 0
 
 	riskFreeApplied := make(map[int64]bool)
@@ -1183,6 +1183,19 @@ func evaluateStrategy(symbol string, htf []models.Candle, client MTClient, repo 
 			}
 
 			pendingOrder := placeOrder(client, symbol, signalStr, maxLots, maxVolumeUSD, lastClosedCandle.Close, tpPrice, slPrice, tpPnl, slPnl)
+
+			rabbit, err := notification.NewRabbit(notification.RabbitConfig{
+				URL:   os.Getenv("RABBIT_URL"),
+				Queue: os.Getenv("RABBIT_ORDER_QUEUE"),
+			})
+
+			err = rabbit.SendPendingOrder(pendingOrder)
+			if err != nil {
+				log.Fatalf("Failed to send test data: %s", err)
+			} else {
+				log.Printf("Order sent to rabbit %s queue", os.Getenv("RABBIT_ORDER_QUEUE"))
+			}
+			defer rabbit.Close()
 
 			key := fmt.Sprintf("%d_%s_%s", pendingOrder.PlacedAt.Unix(), symbol, signalStr)
 			pendingOrders[key] = pendingOrder

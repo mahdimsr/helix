@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"helix/database"
+	"os"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -24,6 +26,21 @@ type HistoryTradesData struct {
 	Type          string         `json:"type" bson:"type"`
 	Version       int            `json:"version" bson:"version"`
 	HistoryTrades []HistoryTrade `json:"data" bson:"historyTrades"`
+}
+
+type OrderData struct {
+	Type    string `json:"type" bson:"type"`
+	Version int    `json:"version" bson:"version"`
+	BotName string `json:"botName" bson:"botName"`
+	Order   Order  `json:"order" bson:"order"`
+}
+
+type Order struct {
+	Symbol   string  `json:"symbol" bson:"symbol"`
+	Price    float64 `json:"price" bson:"price"`
+	Tp       float64 `json:"tp" bson:"tp"`
+	Sl       float64 `json:"sl" bson:"sl"`
+	OpenTime int64   `json:"openTime" bson:"openTime"`
 }
 
 type HistoryTrade struct {
@@ -74,6 +91,27 @@ func (r *Rabbit) SendHistoryTrades(history []HistoryTrade) error {
 		Type:          "history_trades",
 		Version:       1,
 		HistoryTrades: history,
+	}
+
+	body, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	return r.Send(body, "application/json")
+}
+
+func (r *Rabbit) SendPendingOrder(pendingOrder database.OrderInfo) error {
+	data := OrderData{
+		Type:    "order",
+		BotName: os.Getenv("APP_NAME"),
+		Version: 1,
+		Order: Order{
+			Symbol:   pendingOrder.Symbol,
+			Price:    pendingOrder.RequestedPrice,
+			Tp:       pendingOrder.RequestedTP,
+			Sl:       pendingOrder.RequestedSL,
+			OpenTime: pendingOrder.PlacedAt.Unix(),
+		},
 	}
 
 	body, err := json.Marshal(data)
