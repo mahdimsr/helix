@@ -1,5 +1,10 @@
 // Included by GoBridge.mq5. Only one temporary chart is active at a time.
-struct ShotJob { string symbol; ulong id, order, deal; };
+struct ShotJob {
+   string symbol, caption;
+   ulong id, order, deal;
+   ENUM_TIMEFRAMES tf;
+   double entry, tp, sl;
+};
 ShotJob jobs[];
 long shotChart=0;
 int shotAge=0, shotStage=0;
@@ -8,8 +13,12 @@ string shotFile="", shotCaption="";
 void QueueShot(string symbol,ulong id,ulong order,ulong deal)
 {
    int n=ArraySize(jobs);
-   if(n>=64 || ArrayResize(jobs,n+1)<0) { Print("SHOT queue full"); return; }
-   jobs[n].symbol=symbol; jobs[n].id=id; jobs[n].order=order; jobs[n].deal=deal;
+   if(n>62 || ArrayResize(jobs,n+2)<0) { Print("SHOT queue full"); return; }
+   for(int k=n;k<n+2;k++) {
+      jobs[k].symbol=symbol; jobs[k].id=id; jobs[k].order=order; jobs[k].deal=deal;
+      jobs[k].tf=(k==n ? PERIOD_M15 : PERIOD_M1);
+      jobs[k].caption="";
+   }
 }
 
 void CleanupShot()
@@ -21,7 +30,7 @@ void CleanupShot()
 
 void FinishShot(string status)
 {
-   Print("SHOT #",jobs[0].id," ",status);
+   Print("SHOT #",jobs[0].id," ",EnumToString(jobs[0].tf)," ",status);
    CleanupShot();
    ArrayRemove(jobs,0,1);
 }
@@ -61,8 +70,12 @@ void ProcessShot()
    if(ArraySize(jobs)==0) return;
    if(++shotAge>25) { FinishShot("timeout stage="+IntegerToString(shotStage)+" err="+IntegerToString(GetLastError())); return; }
    string sym=jobs[0].symbol;
+   ENUM_TIMEFRAMES tf=jobs[0].tf;
    if(shotStage==0)
    {
+      int d=(int)SymbolInfoInteger(sym,SYMBOL_DIGITS);
+      if(jobs[0].caption=="")
+      {
       if(jobs[0].deal>0 && HistoryDealSelect(jobs[0].deal))
          jobs[0].id=(ulong)HistoryDealGetInteger(jobs[0].deal,DEAL_POSITION_ID);
       else if(jobs[0].order>0 && HistoryOrderSelect(jobs[0].order))
@@ -73,11 +86,22 @@ void ProcessShot()
          if(PositionGetTicket(i)==0 || PositionGetString(POSITION_SYMBOL)!=sym ||
             (ulong)PositionGetInteger(POSITION_IDENTIFIER)!=jobs[0].id) continue;
          double entry=PositionGetDouble(POSITION_PRICE_OPEN), tp=PositionGetDouble(POSITION_TP), sl=PositionGetDouble(POSITION_SL);
-         int d=(int)SymbolInfoInteger(sym,SYMBOL_DIGITS);
+         int count=(tf==PERIOD_M15 && ArraySize(jobs)>1 ? 2 : 1);
          string side=PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY ? "BUY" : "SELL";
          shotCaption=StringFormat("%s \n%s \n#%I64u \nEntry %s \nTP %s \nSL %s",sym,side,jobs[0].id,DoubleToString(entry,d),tp>0?DoubleToString(tp,d):"-",sl>0?DoubleToString(sl,d):"-");
          if(tp<=0 || sl<=0) Print("SHOT missing broker level: ",shotCaption);
-         shotChart=ChartOpen(sym,TF);
+         for(int j=0;j<count;j++) {
+            jobs[j].id=jobs[0].id; jobs[j].caption=shotCaption;
+            jobs[j].entry=entry; jobs[j].tp=tp; jobs[j].sl=sl;
+         }
+         break;
+      }
+      }
+      if(jobs[0].caption=="") return;
+      {
+         double entry=jobs[0].entry, tp=jobs[0].tp, sl=jobs[0].sl;
+         shotCaption=(tf==PERIOD_M15 ? "M15 | " : "M1 | ")+jobs[0].caption;
+         shotChart=ChartOpen(sym,tf);
          if(shotChart<=0) { FinishShot("ChartOpen failed"); return; }
          shotFile=StringFormat("shot_%I64d_%I64u.png",shotChart,GetTickCount64());
          ChartSetInteger(shotChart,CHART_AUTOSCROLL,true);
@@ -99,7 +123,7 @@ void ProcessShot()
          ChartSetInteger(shotChart,CHART_SHOW_OHLC,true);
 
          ChartSetInteger(shotChart,CHART_MODE,CHART_CANDLES);
-         ChartSetInteger(shotChart,CHART_SCALE,15);
+         ChartSetInteger(shotChart,CHART_SCALE,3);
          ChartNavigate(shotChart,CHART_END,0);
          if(!ShotLine("Entry",entry,clrGold,d,0) || !ShotLine("TP",tp,clrLime,d,1) || !ShotLine("SL",sl,clrTomato,d,2))
          { FinishShot("drawing failed"); return; }
@@ -110,7 +134,7 @@ void ProcessShot()
    if(shotStage==1)
    {
       MqlRates bars[];
-      int n=CopyRates(sym,TF,0,100,bars);
+      int n=CopyRates(sym,tf,0,100,bars);
       if(n<1 || ChartGetInteger(shotChart,CHART_VISIBLE_BARS)<1) return;
       double lo=bars[0].low, hi=bars[0].high;
       for(int k=0;k<n;k++) { lo=MathMin(lo,bars[k].low); hi=MathMax(hi,bars[k].high); }
